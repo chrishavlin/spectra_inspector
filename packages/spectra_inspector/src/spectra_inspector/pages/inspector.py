@@ -990,7 +990,7 @@ def initial_update(
 
 def _find_id_in_list(
     type: str, index: int, el_list: list[dict[str, str | int]]
-) -> None | int:
+) -> int | None:
     id_to_find = {"index": index, "type": type}
     if id_to_find in el_list:
         return el_list.index(id_to_find)

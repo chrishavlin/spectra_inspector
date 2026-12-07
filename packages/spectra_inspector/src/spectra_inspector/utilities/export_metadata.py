@@ -8,7 +8,7 @@ what the "data selection" page shows in its metadata accordion, so the two are
 built by one function here.
 """
 
-import datetime
+import datetime as dt
 import json
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -180,7 +180,7 @@ def build_export_metadata(
     images: list[dict[str, Any]] | None = None,
     zeroed_elements: list[str] | None = None,
     show_peak_windows: bool | None = None,
-    now: datetime.datetime | None = None,
+    now: dt.datetime | None = None,
     polygon: list[list[float]] | None = None,
     image_scale_factor: int | None = None,
 ) -> dict[str, Any]:
@@ -190,7 +190,7 @@ def build_export_metadata(
     selection is one, with ``index_ranges`` its bounding box.
     ``image_scale_factor`` is what the image files were reduced by (1 for
     every map pixel), None when the export wrote none at a chosen size."""
-    now = now or datetime.datetime.now(tz=ZoneInfo("UTC"))
+    now = now or dt.datetime.now(tz=ZoneInfo("UTC"))
     subselection = None
     if md is not None and index_ranges is not None and not spectrum_only:
         subselection = subselection_metadata(md, *index_ranges, polygon=polygon)

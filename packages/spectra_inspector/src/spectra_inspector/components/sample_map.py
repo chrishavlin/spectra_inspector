@@ -615,7 +615,7 @@ def apply_point_styling(fig: go.Figure, styling: dict) -> go.Figure:
 def get_layout(
     id_type_base: str = "sample-map",
     index: int = 0,
-    available_data: None | AvailableDatasets = None,
+    available_data: AvailableDatasets | None = None,
 ) -> tuple[dbc.Container, sampleMapLayoutIDs]:
 
     IDS = sampleMapLayoutIDs(id_type_base=id_type_base, index=index)

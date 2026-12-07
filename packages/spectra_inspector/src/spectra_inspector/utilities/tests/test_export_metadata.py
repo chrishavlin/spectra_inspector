@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 
 import pytest
 
@@ -171,7 +171,7 @@ def test_image_panel_metadata_names_the_files():
 
 class TestBuildExportMetadata:
     def test_full_record(self, combined_metadata, sample_sheet):
-        now = datetime.datetime(2026, 1, 2, tzinfo=datetime.UTC)
+        now = dt.datetime(2026, 1, 2, tzinfo=dt.UTC)
         images = image_panel_metadata([[0.0, 1.0]], ["Fe"], ["turbo"], True)
         record = build_export_metadata(
             "C-12",

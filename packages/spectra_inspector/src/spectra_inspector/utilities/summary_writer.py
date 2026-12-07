@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 import shutil
 import uuid
 from collections.abc import Iterable
@@ -303,7 +303,7 @@ class summaryWriter:
         pdf.add_page()
         lines = [
             "SpectorInspector auto-generated summary PDF ",
-            f"Generated: {datetime.datetime.now(tz=ZoneInfo('UTC'))}",
+            f"Generated: {dt.datetime.now(tz=ZoneInfo('UTC'))}",
         ]
 
         pdf.write(text="\n".join(lines))
@@ -369,7 +369,7 @@ class summaryWriter:
         slide = new_slide("Spectra Inspector auto-generated summary")
         self._pptx_text(
             slide,
-            [f"Generated: {datetime.datetime.now(tz=ZoneInfo('UTC'))}"],
+            [f"Generated: {dt.datetime.now(tz=ZoneInfo('UTC'))}"],
             body_top,
             body_height,
             14,

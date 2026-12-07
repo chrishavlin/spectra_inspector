@@ -80,7 +80,7 @@ class Report:
 def build_pyramids(
     data_root: Path,
     derived_dir: Path,
-    spec: PyramidSpec = PyramidSpec(),
+    spec: PyramidSpec | None = None,
     allow_mixed_basenames: bool = False,
     samples: tuple[str, ...] | None = None,
     workers: int = 1,
@@ -96,6 +96,7 @@ def build_pyramids(
     if workers < 1:
         msg = f"workers must be at least 1, got {workers}"
         raise ValueError(msg)
+    spec = spec or PyramidSpec()
 
     ph = EDAXPathHandler(
         data_root, init_db=True, allow_mixed_basenames=allow_mixed_basenames

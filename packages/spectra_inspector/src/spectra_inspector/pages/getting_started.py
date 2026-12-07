@@ -29,9 +29,11 @@ DATA_SELECTION_MARKERS = [
             html.B("Type"),
             ", tick ",
             html.B("Has location"),
-            ", or use the filter in a column's header (a range of elevations, "
-            "for instance). The count under the table says how many datasets "
-            "are left.",
+            (
+                ", or use the filter in a column's header (a range of elevations, "
+                "for instance). The count under the table says how many datasets "
+                "are left."
+            ),
         ],
     ),
     screenshotMarker(
@@ -40,8 +42,10 @@ DATA_SELECTION_MARKERS = [
         description=[
             "Switch to ",
             html.B("Spectra"),
-            " to list individual spectrum (.spc) files instead of full EDAX "
-            "sets. Switching modes clears the current selection.",
+            (
+                " to list individual spectrum (.spc) files instead of full EDAX "
+                "sets. Switching modes clears the current selection."
+            ),
         ],
     ),
     screenshotMarker(
@@ -92,8 +96,10 @@ TOOLBOX_MARKERS = [
         description=[
             "The ",
             html.B("Sample"),
-            " dropdown switches to another sample without going back to Data "
-            "Selection. It has the same ",
+            (
+                " dropdown switches to another sample without going back to Data "
+                "Selection. It has the same "
+            ),
             html.B("Spectrum only"),
             " switch and, in desktop mode, refresh button.",
         ],
@@ -105,8 +111,10 @@ TOOLBOX_MARKERS = [
             html.B("Extract Spectrum:"),
             " with ",
             html.B("Draw box"),
-            ", drag out a box on any panel and the spectrum below sums the "
-            "pixels inside it. With ",
+            (
+                ", drag out a box on any panel and the spectrum below sums the "
+                "pixels inside it. With "
+            ),
             html.B("Draw shape"),
             ", click to place the corners of a polygon (see below), then click ",
             html.B("Submit shape"),
@@ -142,8 +150,10 @@ TOOLBOX_MARKERS = [
         badge=(950, 536),
         description=[
             html.B("Scalebar:"),
-            " show or hide the scalebar and set its colour and text size. The "
-            "same style is used on exported images.",
+            (
+                " show or hide the scalebar and set its colour and text size. The "
+                "same style is used on exported images."
+            ),
         ],
     ),
     screenshotMarker(
@@ -195,9 +205,11 @@ PANEL_MARKERS = [
         description=[
             "A shape drawn with ",
             html.B("Draw shape"),
-            ". Click to add a corner after the red end of the path (green is "
-            "its start), drag a corner to move it, and double click a corner "
-            "to remove it or a line segment to insert a corner there.",
+            (
+                ". Click to add a corner after the red end of the path (green is "
+                "its start), drag a corner to move it, and double click a corner "
+                "to remove it or a line segment to insert a corner there."
+            ),
         ],
     ),
     screenshotMarker(
@@ -240,8 +252,10 @@ EXPORT_MARKERS = [
         badge=(999, 288),
         description=[
             html.B("Export summary"),
-            " downloads the figures, element weights and sample metadata as a "
-            ".zip or a PDF.",
+            (
+                " downloads the figures, element weights and sample metadata as a "
+                ".zip or a PDF."
+            ),
         ],
     ),
     screenshotMarker(
@@ -249,8 +263,10 @@ EXPORT_MARKERS = [
         badge=(999, 524),
         description=[
             html.B("Export Spectrum"),
-            " downloads the current spectrum as .msa or .csv, with intensity "
-            "only (Y) or energy and intensity (XY) columns.",
+            (
+                " downloads the current spectrum as .msa or .csv, with intensity "
+                "only (Y) or energy and intensity (XY) columns."
+            ),
         ],
     ),
     screenshotMarker(
@@ -296,11 +312,13 @@ layout = html.Div(
         html.H1("Getting started"),
         html.P(
             [
-                "Spectra Inspector is a browser-based tool for exploring EDAX "
-                "filesets: pick a sample, view its element maps, select a region "
-                "of an image to extract the spectrum summed over it, and export "
-                "the results. Most controls show a short description when you "
-                "hover over them.",
+                (
+                    "Spectra Inspector is a browser-based tool for exploring EDAX "
+                    "filesets: pick a sample, view its element maps, select a region "
+                    "of an image to extract the spectrum summed over it, and export "
+                    "the results. Most controls show a short description when you "
+                    "hover over them."
+                ),
             ]
         ),
         html.Hr(),
@@ -317,15 +335,21 @@ layout = html.Div(
             [
                 "When the app runs in desktop mode, a ",
                 html.B("Working directory"),
-                " line above the table shows the directory the datasets were "
-                "loaded from. ",
+                (
+                    " line above the table shows the directory the datasets were "
+                    "loaded from. "
+                ),
                 html.B("Change…"),
-                " opens a file-explorer style dialog: double click a folder to "
-                "go into it, click a segment of the path to go back up, or "
-                "pick one of the recent directories. ",
+                (
+                    " opens a file-explorer style dialog: double click a folder to "
+                    "go into it, click a segment of the path to go back up, or "
+                    "pick one of the recent directories. "
+                ),
                 html.B("Use"),
-                " scans the selected folder (or the one you are in) for "
-                "datasets, including its subfolders unless ",
+                (
+                    " scans the selected folder (or the one you are in) for "
+                    "datasets, including its subfolders unless "
+                ),
                 html.B("Include subdirectories when loading"),
                 " is unticked.",
             ]
@@ -362,12 +386,16 @@ layout = html.Div(
             [
                 "In ",
                 html.B("multi-channel"),
-                " mode, one composite panel blends up to three element maps "
-                "into a colour image, where overlapping elements mix their "
-                "colours. For each channel pick an element, and under ",
+                (
+                    " mode, one composite panel blends up to three element maps "
+                    "into a colour image, where overlapping elements mix their "
+                    "colours. For each channel pick an element, and under "
+                ),
                 html.B("Channel details"),
-                " its colour, energy range and stretch (the percentiles of the "
-                "map shown as black and as full colour). Click ",
+                (
+                    " its colour, energy range and stretch (the percentiles of the "
+                    "map shown as black and as full colour). Click "
+                ),
                 html.B("Apply"),
                 " to blend.",
             ]
@@ -382,9 +410,11 @@ layout = html.Div(
                         html.B("Zoom"),
                         " and ",
                         html.B("Pan"),
-                        " as for the images. The zoom in / out buttons halve or "
-                        "double the energy range about its centre, leaving the "
-                        "intensity axis alone, and ",
+                        (
+                            " as for the images. The zoom in / out buttons halve or "
+                            "double the energy range about its centre, leaving the "
+                            "intensity axis alone, and "
+                        ),
                         html.B("Reset Extent"),
                         " returns to the full spectrum.",
                     ]
@@ -409,9 +439,11 @@ layout = html.Div(
             [
                 "Once a region is selected, ",
                 html.B("Figure settings"),
-                " appears under Export summary. It controls whether the "
-                "selection's outline is drawn on the exported images, and in "
-                "which colours.",
+                (
+                    " appears under Export summary. It controls whether the "
+                    "selection's outline is drawn on the exported images, and in "
+                    "which colours."
+                ),
             ]
         ),
     ]
