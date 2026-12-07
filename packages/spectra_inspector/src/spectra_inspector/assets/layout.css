@@ -396,3 +396,19 @@
 .si-dataset-metadata > .card-footer:empty {
   display: none;
 }
+
+/* The copy buttons where the browser has no clipboard (assets/copy_image.js).
+   Pointer events stay on so the tooltip can say why. */
+.si-copy-unavailable,
+.si-no-clipboard .si-copy-ready {
+  display: none;
+}
+
+.si-no-clipboard .si-copy-unavailable {
+  display: inline;
+}
+
+.si-no-clipboard .si-copy-image {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

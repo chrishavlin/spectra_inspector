@@ -41,7 +41,7 @@ def hover_tooltip_id(target: str | dict[str, Any]) -> dict[str, str]:
 
 
 def hover_tooltip(
-    text: str, target: str | dict[str, Any], **kwargs: Any
+    text: str | list[Any], target: str | dict[str, Any], **kwargs: Any
 ) -> dbc.Tooltip:
     kwargs.setdefault("id", hover_tooltip_id(target))
     return dbc.Tooltip(text, target=target, trigger="hover", **kwargs)
