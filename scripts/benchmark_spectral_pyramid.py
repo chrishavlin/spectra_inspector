@@ -44,7 +44,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-
 from spectra_inspector_server._file_tree_handling import EDAXPathHandler
 from spectra_inspector_server._logging import spectraLogger
 from spectra_inspector_server.processor._polygon import polygon_mask
@@ -221,13 +220,17 @@ def _per_bin_errors(
         describe("counts", counts, "counts"),
         describe("counts/pixel", per_pixel, "counts/px"),
         describe("vs Poisson", in_sigma, "sigma"),
-        f"    bins beyond 1 sigma: {int((np.abs(in_sigma) > 1).sum())}, "
-        f"beyond 3 sigma: {int((np.abs(in_sigma) > 3).sum())}",
+        (
+            f"    bins beyond 1 sigma: {int((np.abs(in_sigma) > 1).sum())}, "
+            f"beyond 3 sigma: {int((np.abs(in_sigma) > 3).sum())}"
+        ),
         "  after scaling exact to the same pixel count:",
         describe("counts", rescaled, "counts"),
         describe("vs Poisson", rescaled_sigma, "sigma"),
-        f"    bins beyond 1 sigma: {int((np.abs(rescaled_sigma) > 1).sum())}, "
-        f"beyond 3 sigma: {int((np.abs(rescaled_sigma) > 3).sum())}",
+        (
+            f"    bins beyond 1 sigma: {int((np.abs(rescaled_sigma) > 1).sum())}, "
+            f"beyond 3 sigma: {int((np.abs(rescaled_sigma) > 3).sum())}"
+        ),
     ]
 
 

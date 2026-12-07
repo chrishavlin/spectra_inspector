@@ -80,7 +80,7 @@ class Report:
 def build_pyramids(
     data_root: Path,
     derived_dir: Path,
-    spec: PyramidSpec = PyramidSpec(),
+    spec: PyramidSpec | None = None,
     allow_mixed_basenames: bool = False,
     samples: tuple[str, ...] | None = None,
     workers: int = 1,
@@ -96,6 +96,7 @@ def build_pyramids(
     if workers < 1:
         msg = f"workers must be at least 1, got {workers}"
         raise ValueError(msg)
+    spec = spec or PyramidSpec()
 
     ph = EDAXPathHandler(
         data_root, init_db=True, allow_mixed_basenames=allow_mixed_basenames
@@ -149,10 +150,10 @@ def _build_one(
         data = load_edax_spd(fileset).data
         if data is None:
             msg = f"no data behind {fileset.spd}"
-            raise ValueError(msg)  # noqa: TRY301
+            raise ValueError(msg)
         if not store.store_pyramid(fileset, data, spec):
             msg = f"the pyramid of {fileset.spd} could not be written"
-            raise OSError(msg)  # noqa: TRY301
+            raise OSError(msg)
         report.built += 1
     except Exception:  # noqa: BLE001
         spectraLogger.warning("skipping %s", fileset.spd, exc_info=True)
@@ -165,7 +166,7 @@ _worker_store: DerivedDataStore | None = None
 
 
 def _init_worker(data_root: Path, derived_dir: Path, log_level: int) -> None:
-    global _worker_store  # noqa: PLW0603
+    global _worker_store
     spectraLogger.setLevel(log_level)
     _worker_store = DerivedDataStore(derived_dir, data_root)
 

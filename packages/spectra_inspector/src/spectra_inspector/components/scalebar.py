@@ -227,7 +227,7 @@ class scalebarHandler:
             fig.layout.annotations[0].update(text_annotate_dict)
 
 
-def conditionally_get_axis_range(fig: Figure | None, ax: str) -> None | list[float]:
+def conditionally_get_axis_range(fig: Figure | None, ax: str) -> list[float] | None:
     if fig is None:
         return None
 

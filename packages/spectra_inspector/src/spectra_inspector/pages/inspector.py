@@ -990,7 +990,7 @@ def initial_update(
 
 def _find_id_in_list(
     type: str, index: int, el_list: list[dict[str, str | int]]
-) -> None | int:
+) -> int | None:
     id_to_find = {"index": index, "type": type}
     if id_to_find in el_list:
         return el_list.index(id_to_find)
@@ -2703,7 +2703,7 @@ def update_selected_dataset(
     is_refresh = trigger == selectorIDs.refresh.indexed and valid_clicks > 0
     has_input = input_value and input_value != "none"
 
-    available: None | AvailableDatasets = None
+    available: AvailableDatasets | None = None
     output_lists = no_update
     if is_refresh:
         available = sisi.get_available_datasets(

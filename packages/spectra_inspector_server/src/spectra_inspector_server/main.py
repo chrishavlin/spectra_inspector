@@ -150,9 +150,9 @@ background_tasks: set[Task] = set()  # type:ignore[type-arg]
 class queueOpsItem:
     ops_func: str
     ops_id: str
-    ops_args: tuple[str] | None | tuple[int, int] | int | str = None
+    ops_args: tuple[str] | tuple[int, int] | int | str | None = None
     ops_kwargs: (
-        dict[str, None | tuple[int, int] | int | str | tuple[str] | list[Vertex]] | None
+        dict[str, tuple[int, int] | int | str | tuple[str] | list[Vertex] | None] | None
     ) = None
 
 
@@ -517,10 +517,10 @@ async def image_spectrum(
     ph: SyncedPathHandler,
     channel_0: int | None = None,
     channel_1: int | None = None,
-    index0_0: int | None | Literal["none"] = None,
-    index0_1: int | None | Literal["none"] = None,
-    index1_0: int | None | Literal["none"] = None,
-    index1_1: int | None | Literal["none"] = None,
+    index0_0: int | Literal["none"] | None = None,
+    index0_1: int | Literal["none"] | None = None,
+    index1_0: int | Literal["none"] | None = None,
+    index1_1: int | Literal["none"] | None = None,
     include_weights: bool = True,
     spectrum_only: bool = False,
     polygon: str | None = None,
@@ -543,7 +543,7 @@ async def image_spectrum(
         ph, sample_name, (index0_0, index0_1), (index1_0, index1_1), spectrum_only
     )
 
-    channel_range: None | tuple[int, int]
+    channel_range: tuple[int, int] | None
     if isinstance(channel_0, int) and isinstance(channel_1, int):
         channel_range = (int(channel_0), int(channel_1))
     else:
@@ -577,10 +577,10 @@ async def image_data(
     channel_index: int,
     request: Request,
     ph: SyncedPathHandler,
-    index0_0: int | None | Literal["none"] = None,
-    index0_1: int | None | Literal["none"] = None,
-    index1_0: int | None | Literal["none"] = None,
-    index1_1: int | None | Literal["none"] = None,
+    index0_0: int | Literal["none"] | None = None,
+    index0_1: int | Literal["none"] | None = None,
+    index1_0: int | Literal["none"] | None = None,
+    index1_1: int | Literal["none"] | None = None,
 ) -> raveledImage:
 
     if not _valid_sample_name(sample_name, ph):
@@ -624,10 +624,10 @@ async def image_data_summed(
     channel_1: int,
     request: Request,
     ph: SyncedPathHandler,
-    index0_0: int | None | Literal["none"] = None,
-    index0_1: int | None | Literal["none"] = None,
-    index1_0: int | None | Literal["none"] = None,
-    index1_1: int | None | Literal["none"] = None,
+    index0_0: int | Literal["none"] | None = None,
+    index0_1: int | Literal["none"] | None = None,
+    index1_0: int | Literal["none"] | None = None,
+    index1_1: int | Literal["none"] | None = None,
 ) -> raveledImage:
 
     if not _valid_sample_name(sample_name, ph):

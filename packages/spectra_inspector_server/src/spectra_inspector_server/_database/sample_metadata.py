@@ -47,7 +47,7 @@ class SampleMetadataMapper:
         return None
 
     def get_all(
-        self, available_samples: None | dict[str, str] = None
+        self, available_samples: dict[str, str] | None = None
     ) -> sampleMetadata:
 
         if self.exists is False:

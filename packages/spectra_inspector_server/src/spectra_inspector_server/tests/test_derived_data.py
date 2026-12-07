@@ -861,7 +861,7 @@ def _frontend_get_closest_index() -> Any:
         if isinstance(node, ast.FunctionDef) and node.name == "get_closest_index"
     )
     namespace: dict[str, Any] = {"np": np, "EDAX_axis": EDAX_axis}
-    exec(
+    exec(  # noqa: S102
         compile(ast.Module(body=[function], type_ignores=[]), "<frontend>", "exec"),
         namespace,
     )
