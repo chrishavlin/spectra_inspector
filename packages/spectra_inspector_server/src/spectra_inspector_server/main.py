@@ -543,7 +543,7 @@ async def image_spectrum(
         ph, sample_name, (index0_0, index0_1), (index1_0, index1_1), spectrum_only
     )
 
-    channel_range: None | tuple[int, int]
+    channel_range: tuple[int, int] | None
     if isinstance(channel_0, int) and isinstance(channel_1, int):
         channel_range = (int(channel_0), int(channel_1))
     else:

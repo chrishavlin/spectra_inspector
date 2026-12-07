@@ -46,7 +46,7 @@ from matplotlib.backends.backend_pdf import PdfPages
 from rsciio import edax
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
+import matplotlib.pyplot as plt
 
 # same window the inspector's energy-range slider uses for Mg
 MG_ENERGY_RANGE_KEV: tuple[float, float] = (1.16, 1.34)

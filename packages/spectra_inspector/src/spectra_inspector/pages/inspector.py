@@ -2703,7 +2703,7 @@ def update_selected_dataset(
     is_refresh = trigger == selectorIDs.refresh.indexed and valid_clicks > 0
     has_input = input_value and input_value != "none"
 
-    available: None | AvailableDatasets = None
+    available: AvailableDatasets | None = None
     output_lists = no_update
     if is_refresh:
         available = sisi.get_available_datasets(

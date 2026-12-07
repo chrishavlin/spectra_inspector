@@ -44,7 +44,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-
 from spectra_inspector_server._file_tree_handling import EDAXPathHandler
 from spectra_inspector_server._logging import spectraLogger
 from spectra_inspector_server.processor._polygon import polygon_mask

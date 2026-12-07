@@ -53,12 +53,10 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from spectra_inspector_server.model import EDAX_file_set
-
 from spectra_inspector_server._file_tree_handling import EDAXPathHandler
 from spectra_inspector_server._logging import spectraLogger
 from spectra_inspector_server.calibration import element_energy_ranges_keV
-from spectra_inspector_server.processor.operations import OperationEDAXStateHandler
+from spectra_inspector_server.model import EDAX_file_set
 from spectra_inspector_server.processor.derived_data import (
     DEFAULT_PRECOMPUTE_ELEMENTS,
     OP_IMAGE,
@@ -66,6 +64,7 @@ from spectra_inspector_server.processor.derived_data import (
     DerivedDataStore,
     channel_range_for_window,
 )
+from spectra_inspector_server.processor.operations import OperationEDAXStateHandler
 from spectra_inspector_server.settings import ENV_PREFIX, Settings
 
 
@@ -188,7 +187,7 @@ _worker: tuple[OperationEDAXStateHandler, DerivedDataStore] | None = None
 
 
 def _init_worker(data_root: Path, derived_dir: Path, log_level: int) -> None:
-    global _worker  # noqa: PLW0603
+    global _worker
     spectraLogger.setLevel(log_level)
     store = DerivedDataStore(derived_dir, data_root)
     ops = OperationEDAXStateHandler(

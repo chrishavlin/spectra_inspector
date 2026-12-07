@@ -28,11 +28,11 @@ os.environ.setdefault(
     "SPECTRA_INSPECTOR_DATA_ROOT", tempfile.mkdtemp(prefix="spectra-inspector-mock-")
 )
 
-from spectra_inspector_server import _testing, main  # noqa: E402
-from spectra_inspector_server._file_tree_handling import (  # noqa: E402
+from spectra_inspector_server import _testing, main
+from spectra_inspector_server._file_tree_handling import (
     EDAXPathHandler,
 )
-from spectra_inspector_server.model import (  # noqa: E402
+from spectra_inspector_server.model import (
     AvailableDatasets,
     EDAX_raw_ds,
 )
