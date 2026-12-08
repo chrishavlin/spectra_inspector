@@ -463,5 +463,6 @@ layout = html.Div(
                 ),
             ]
         ),
-    ]
+    ],
+    className="si-getting-started",
 )
