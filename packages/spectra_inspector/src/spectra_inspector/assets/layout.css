@@ -240,6 +240,28 @@
   height: 4px;
 }
 
+/* With room for both, the descriptions sit beside the screenshot rather than
+   under it, so the badge an entry highlights is on screen with it. The
+   screenshot sticks while a list longer than it scrolls past. */
+@media (min-width: 1200px) {
+  .si-annotated {
+    display: grid;
+    grid-template-columns: minmax(0, 7fr) minmax(18rem, 3fr);
+    gap: 1.5rem;
+    align-items: start;
+    max-width: 90rem;
+  }
+  .si-annotated-figure {
+    position: sticky;
+    top: 1rem;
+    max-width: none;
+  }
+  .si-annotated-list {
+    margin: 0;
+    max-width: none;
+  }
+}
+
 @media (max-width: 767.98px) {
   .si-annotated {
     --si-marker-size: 1.15rem;
