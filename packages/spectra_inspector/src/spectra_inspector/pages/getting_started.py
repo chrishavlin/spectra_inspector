@@ -8,6 +8,10 @@ from spectra_inspector.components.annotated_screenshot import (
 
 dash.register_page(__name__, name="Getting started", order=2)
 
+REPOSITORY_URL = "https://github.com/chrishavlin/spectra_inspector"
+NEW_ISSUE_URL = f"{REPOSITORY_URL}/issues/new/choose"
+DISCUSSIONS_URL = f"{REPOSITORY_URL}/discussions"
+
 
 DATA_SELECTION_MARKERS = [
     screenshotMarker(
@@ -319,6 +323,19 @@ layout = html.Div(
                     "the results. Most controls show a short description when you "
                     "hover over them."
                 ),
+            ]
+        ),
+        html.H2("Getting help"),
+        html.P(
+            [
+                "Found a bug, or missing a feature? ",
+                html.A("Open a new issue", href=NEW_ISSUE_URL, target="_blank"),
+                (
+                    " on GitHub. For questions about using the app, or anything "
+                    "else, ask in the "
+                ),
+                html.A("GitHub discussions", href=DISCUSSIONS_URL, target="_blank"),
+                ". Both need a free GitHub account.",
             ]
         ),
         html.Hr(),

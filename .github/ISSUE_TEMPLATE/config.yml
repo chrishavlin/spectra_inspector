@@ -1,0 +1,6 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or general discussion
+    url: https://github.com/chrishavlin/spectra_inspector/discussions
+    about:
+      Ask how to do something, or talk about the project, in GitHub Discussions.

@@ -47,3 +47,19 @@ def test_markers_fall_inside_their_screenshot(page):
             for x, y in (marker.target, marker.badge):
                 assert 0 <= x <= width, (name, number)
                 assert 0 <= y <= height, (name, number)
+
+
+def test_getting_help_precedes_the_walkthrough(page):
+    headings = [
+        child.children for child in page.layout.children if type(child).__name__ == "H2"
+    ]
+    assert headings[0] == "Getting help"
+
+    links = {
+        part.href
+        for child in page.layout.children
+        if isinstance(child.children, list)
+        for part in child.children
+        if type(part).__name__ == "A"
+    }
+    assert {page.NEW_ISSUE_URL, page.DISCUSSIONS_URL} <= links
