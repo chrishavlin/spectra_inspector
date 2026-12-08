@@ -9,6 +9,11 @@ from dash import Patch, dcc, html
 from dash_bootstrap_components import Button
 from plotly.colors import get_colorscale
 
+from spectra_inspector.components.copy_image import (
+    COPY_SCOPE_CLASS,
+    copy_button,
+    copy_tooltip_text,
+)
 from spectra_inspector.components.energy_range_slider import (
     build_element_dropdown_and_slider,
 )
@@ -31,6 +36,7 @@ class bitmapImageLayoutIDs(indexedLayoutIDMapper, base="bitmap-image"):
     graph = ID()
     refresh = ID()
     delete = ID()
+    copy = ID()
     colorscale = ID()
     loadingoverlay = ID()
 
@@ -88,13 +94,14 @@ def bitmap_image_layout(
         color="secondary",
     )
 
-    # element pick, Apply and delete share the header so the image starts as
+    # element pick, Apply, copy and delete share the header so the image starts as
     # high up the panel as possible; the buttons right-align off ms-auto.
     header = dbc.CardHeader(
         dbc.Row(
             [
                 dbc.Col(energy_parts.dropdown, width="auto"),
                 dbc.Col(energy_parts.apply_button, width="auto", className="ms-auto"),
+                dbc.Col(copy_button(imIDs.copy.indexed), width="auto"),
                 dbc.Col(delete_button, width="auto"),
             ],
             align="center",
@@ -132,6 +139,10 @@ def bitmap_image_layout(
                     fig_image,
                     *energy_parts.tooltips,
                     hover_tooltip(
+                        copy_tooltip_text("Copy this image to the clipboard"),
+                        target=imIDs.copy.indexed,
+                    ),
+                    hover_tooltip(
                         "Delete bitmap image panel",
                         target=imIDs.delete.indexed,
                     ),
@@ -140,6 +151,7 @@ def bitmap_image_layout(
             ),
         ],
         id=imIDs.div.indexed,
+        className=COPY_SCOPE_CLASS,
     )
 
     return _primary_graph_div, imIDs

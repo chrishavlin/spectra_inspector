@@ -36,6 +36,11 @@ from spectra_inspector.components.bitmap_image import (
     finish_image_figure,
     graph_style,
 )
+from spectra_inspector.components.copy_image import (
+    COPY_SCOPE_CLASS,
+    copy_button,
+    copy_tooltip_text,
+)
 from spectra_inspector.components.energy_range_slider import (
     APPLY_IDLE_PROPS,
     build_element_dropdown_and_slider,
@@ -258,6 +263,7 @@ def composite_image_layout(
             [
                 dbc.Col(html.Span("Composite", className="fw-bold"), width="auto"),
                 dbc.Col(apply_button, width="auto", className="ms-auto"),
+                dbc.Col(copy_button(imIDs.copy.indexed), width="auto"),
             ],
             align="center",
             className="g-2",
@@ -279,6 +285,10 @@ def composite_image_layout(
                 target=panelIDs.apply.indexed,
             ),
             hover_tooltip(
+                copy_tooltip_text("Copy this image to the clipboard"),
+                target=imIDs.copy.indexed,
+            ),
+            hover_tooltip(
                 "Show or hide each channel's colour, energy range and stretch",
                 target=panelIDs.detailsbutton.indexed,
             ),
@@ -293,6 +303,7 @@ def composite_image_layout(
             ),
         ],
         id=imIDs.div.indexed,
+        className=COPY_SCOPE_CLASS,
     )
     return card, imIDs
 

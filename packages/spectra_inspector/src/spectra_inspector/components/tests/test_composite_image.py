@@ -68,6 +68,8 @@ def test_layout_shares_the_panel_ids_and_owns_the_channel_ids():
     assert card.id == {"type": "bitmap-image-div", "index": 7}
     assert {"type": "bitmap-image-graph", "index": 7} in ids
     assert {"type": "composite-image-apply", "index": 7} in ids
+    assert {"type": "bitmap-image-copy", "index": 7} in ids
+    assert card.className == "si-copy-scope"
     # the one composite cannot be deleted
     assert {"type": "bitmap-image-delete", "index": 7} not in ids
     # and none of a single panel's controls

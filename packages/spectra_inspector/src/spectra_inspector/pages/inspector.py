@@ -47,6 +47,7 @@ from spectra_inspector.components.composite_image import (
     compositeImageLayoutIDs,
     get_composite_im,
 )
+from spectra_inspector.components.copy_image import COPY_SCOPE_CLASS
 from spectra_inspector.components.dataset_selector import (
     dataset_names,
     dropdown_options,
@@ -631,6 +632,7 @@ def layout(
         ),
         # color="primary",
         style={"margin-top": "1rem"},
+        className=COPY_SCOPE_CLASS,
     )
 
     _layout_rows.append(_get_div_store())

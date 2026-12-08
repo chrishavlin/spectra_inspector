@@ -27,7 +27,8 @@ class toolButton:
     id: str  # for a tool, doubles as the plotly dragmode
     label: str
     icon: str
-    tooltip: str
+    tooltip: str | list[Any]
+    class_name: str = ""  # a hook for a clientside listener
 
 
 @dataclass(frozen=True)
@@ -203,7 +204,9 @@ def icon_button(
         color="secondary",
         outline=True,
         active=active,
-        className=f"text-nowrap {class_name}".strip(),
+        className=" ".join(
+            filter(None, ("text-nowrap", detail.class_name, class_name))
+        ),
         **kwargs,
     )
 

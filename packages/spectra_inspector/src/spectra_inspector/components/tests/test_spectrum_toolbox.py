@@ -1,6 +1,7 @@
 import dash_bootstrap_components as dbc
 from dash import html
 
+from spectra_inspector.components.copy_image import COPY_BUTTON_CLASS
 from spectra_inspector.components.image_toolbox import IMAGE_TOOLBOX
 from spectra_inspector.components.spectrum_toolbox import (
     DISPLAY_ROW,
@@ -52,12 +53,15 @@ def test_layout_is_a_closed_collapse_holding_the_display_controls():
     assert [[b.id for b in g.children] for g in groups] == [
         [ids.tool_id("zoom"), ids.tool_id("pan")],
         [ids.action_id("zoomin"), ids.action_id("zoomout"), ids.button_id("reset")],
+        [ids.button_id("copy")],
     ]
     display_label, *controls = rows[DISPLAY_ROW].children
     assert display_label.children == "Display"
     assert controls == [switch, radio]
 
     buttons = find(collapse, lambda c: isinstance(c, dbc.Button))
-    assert len(buttons) == 5
+    assert len(buttons) == 6
+    (copy,) = [b for b in buttons if b.id == ids.button_id("copy")]
+    assert COPY_BUTTON_CLASS in copy.className.split()
     pressed = [b.id for b in buttons if b.active]
     assert pressed == [ids.tool_id("zoom")]
