@@ -1,0 +1,60 @@
+name: Bug report
+description:
+  Something does not work, or does not work the way the app says it should.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected to see instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description:
+        The page you were on, the dataset or sample you had open, and what you
+        clicked, in order.
+      placeholder: |
+        1. Open sample ... in the inspector
+        2. Click ...
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: page
+    attributes:
+      label: Where in the app?
+      options:
+        - Data selection
+        - Inspector
+        - Export
+        - Getting started / About
+        - Installation or deployment
+        - Other / not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How are you running it?
+      options:
+        - A hosted site
+        - Desktop mode, on my own computer
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and operating system
+      placeholder: Firefox 145 on Windows 11
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots, error messages or logs
+      description:
+        Drag images into this box to attach them. Paste any error text shown in
+        the app or in the terminal.
