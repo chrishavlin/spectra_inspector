@@ -137,7 +137,7 @@
 /* the getting started page is read rather than scanned, so its text runs
    larger than the app's */
 .si-getting-started {
-  font-size: 1.125rem;
+  font-size: 1.75rem;
 }
 
 /* annotated screenshots (components/annotated_screenshot.py) */
