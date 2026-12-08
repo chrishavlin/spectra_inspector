@@ -134,6 +134,12 @@
   text-align: center;
 }
 
+/* the getting started page is read rather than scanned, so its text runs
+   larger than the app's */
+.si-getting-started {
+  font-size: 1.125rem;
+}
+
 /* annotated screenshots (components/annotated_screenshot.py) */
 .si-annotated {
   --si-marker-color: var(--bs-danger);
