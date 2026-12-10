@@ -230,12 +230,23 @@ start_uv_local.bat
 The frontend is started with `--debug 0`, so the Dash reloader and the Werkzeug
 debugger are off; start it by hand as above when you want them.
 
-The backend starts with 4 uvicorn workers; pass a different count as the only
-argument:
+The backend starts with 1 uvicorn worker and listens on `127.0.0.1` only, like
+the frontend. One worker suits a single-user desktop install: each worker keeps
+its own cache and desktop-mode working directory, and on Windows an extra worker
+sometimes dies at startup with `WinError 10022` (uvicorn restarts it, but the
+traceback in `logs\server.log` looks like a failure). With one worker a page's
+parallel image fetches are answered one at a time, so the first load of a sample
+with many panels is slower; pass a different count as the only argument:
 
 ```bat
-start_uv_local.bat 8
+start_uv_local.bat 4
 ```
+
+Nothing is started if port 8000 or 8050 is already in use, for example by a
+docker container (`wslrelay.exe`, `com.docker.backend.exe`) or by a second copy.
+The script prints the process holding the port and also writes it to
+`logs\start_uv_local.log`, for a copy started by a scheduled task, which has no
+visible window.
 
 Stop both services with:
 
@@ -244,5 +255,9 @@ stop_uv_local.bat
 ```
 
 The processes survive a remote desktop disconnect but not a log off; for a
-service that outlives the login session, register the commands as a Windows
-service or a scheduled task instead.
+service that outlives the login session, or starts at boot, see
+[Tips for a Windows deployment](DEPLOYMENT.md#tips-for-a-windows-deployment). A
+copy started by a scheduled task at boot runs in session 0, and
+`stop_uv_local.bat` can only stop it when run from an administrator prompt;
+without elevation it says so, stops the copies in your own session, and lists
+whatever still listens on 8000 and 8050.
