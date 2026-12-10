@@ -4,7 +4,8 @@ How to run the stack on a server with `./start_docker.sh prod`: the two app
 containers behind a [Caddy](https://caddyserver.com) reverse proxy that
 terminates TLS with a Let's Encrypt certificate and restricts access. For
 development, and for the `.env` files both modes need, see the
-[README](README.md).
+[README](README.md). A Windows PC runs the app natively instead: see
+[Tips for a Windows deployment](#tips-for-a-windows-deployment).
 
 ## What `prod` runs
 
@@ -243,3 +244,153 @@ recomputed. Do not run it against a live backend: requests in the meantime
 compute everything from the cubes. It keeps the directory itself and its
 ownership, and refuses a directory that is, contains or sits inside the data
 root.
+
+## Tips for a Windows deployment
+
+The docker stack above does not run on Windows (gunicorn does not), so a Windows
+PC runs the app natively with uv through `start_uv_local.bat` and
+`stop_uv_local.bat`; see
+[Start both in the background (Windows)](README.md#start-both-in-the-background-windows)
+for what the scripts do. The tips below are for a PC, such as a lab instrument
+PC in desktop mode, where the app should come back on its own after a reboot.
+The examples use `C:\path\to\spectra_inspector` for the checkout and
+`DOMAIN\user` for the account that runs the app.
+
+### Choosing how it starts
+
+- **Someone logs in after every reboot:** put a shortcut to `start_uv_local.bat`
+  in the Startup folder (Win + R, `shell:startup`). The app then runs in that
+  user's session, exactly as if started by hand.
+- **Nobody logs in, for example after a Windows Update reboot:** register an
+  at-startup scheduled task, as below. The Startup folder and an at-logon task
+  do not help here.
+- **Auto-restart on a crash, or `net start` / `net stop`:** register the backend
+  and frontend as two Windows services with a service wrapper such as
+  [NSSM](https://nssm.cc/). Not covered here.
+
+### Registering the start-at-boot task
+
+From an administrator PowerShell:
+
+```powershell
+$repo      = "C:\path\to\spectra_inspector"
+$action    = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$repo\start_uv_local.bat`"" -WorkingDirectory $repo
+$trigger   = New-ScheduledTaskTrigger -AtStartup
+$trigger.Delay = "PT1M"
+$principal = New-ScheduledTaskPrincipal -UserId "DOMAIN\user" -LogonType S4U -RunLevel Limited
+$settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName "Spectra Inspector" -Action $action -Trigger $trigger -Principal $principal -Settings $settings
+```
+
+- `S4U` runs the task as that account without storing its password, so it works
+  for a single sign-on account with no known Windows password. Its catch is that
+  the task gets no network credentials: keep the data root on a local disk. A
+  data root on a network share needs a task with a stored password instead, and
+  a UNC path (`\\server\share\...`), because mapped drive letters do not exist
+  in the task's session.
+- `schtasks /create ... /ru DOMAIN\user /np` is meant to do the same, but asked
+  for a password anyway with a domain account; `Register-ScheduledTask` did not.
+- The task runs as the same account that installed the app, so it shares its uv
+  install (`%USERPROFILE%\.local\bin`, which the script adds to `PATH`), uv
+  cache and `.venv`s.
+- The backend starts with one worker. For more, put the count after the script
+  in `-Argument` (``"/c `"$repo\start_uv_local.bat`" 2"``) and register the task
+  again.
+- `RunLevel Limited` runs it without elevation, which the app does not need.
+
+Start it once without rebooting, then load http://127.0.0.1:8050:
+
+```powershell
+Start-ScheduledTask "Spectra Inspector"
+```
+
+Then reboot, log in without starting anything and check again. If the app is not
+up, look at `(Get-ScheduledTaskInfo "Spectra Inspector").LastTaskResult` and
+`logs\start_uv_local.log`. A logon failure there usually means the domain
+controller was not reachable yet at boot, which S4U needs: lengthen
+`$trigger.Delay`, or ask IT for a local service account.
+
+### Operating the task's copy
+
+The task's copy runs in session 0, so it has no console windows: everything it
+reports is in `logs\server.log`, `logs\frontend.log` and, if it refused to
+start, `logs\start_uv_local.log`. `Stop-ScheduledTask` and `schtasks /end` do
+not stop it, since `start_uv_local.bat` exits as soon as it has launched the two
+services.
+
+From an **administrator** prompt in the checkout:
+
+```powershell
+# stop it
+.\stop_uv_local.bat
+
+# restart it: stop, then start through the task
+.\stop_uv_local.bat
+Start-ScheduledTask "Spectra Inspector"
+
+# what holds the ports: python.exe is the app, wslrelay.exe or
+# com.docker.backend.exe is a docker container
+Get-NetTCPConnection -LocalPort 8000,8050 -State Listen -ErrorAction SilentlyContinue |
+  ForEach-Object { Get-Process -Id $_.OwningProcess } | Select-Object Id, ProcessName, SessionId
+
+# remove the task
+Unregister-ScheduledTask "Spectra Inspector" -Confirm:$false
+```
+
+`stop_uv_local.bat` has to run elevated to stop the task's copy: without
+elevation Windows hides other sessions' processes from it. It warns about this,
+stops only the copies in your own session, and lists what still listens.
+
+Restart through the task rather than by running `start_uv_local.bat` by hand, so
+the copy running is always the one that comes back after a reboot. A second copy
+started while the first runs refuses to start, naming the process that holds the
+port.
+
+### Updating the task's copy
+
+The task only runs whatever is checked out, so an update never touches the task.
+From an administrator PowerShell in the checkout:
+
+```powershell
+# 1. stop the app before touching its files
+.\stop_uv_local.bat
+
+# 2. update the code
+git fetch --tags
+git checkout vX.Y.Z
+
+# 3. check both .env files against the new version
+uv run python scripts\check_env.py --mode native
+
+# 4. install the new dependencies where you can see the output
+cd packages\spectra_inspector_server; uv sync
+cd ..\spectra_inspector; uv sync
+cd ..\..
+
+# 5. start it again
+Start-ScheduledTask "Spectra Inspector"
+```
+
+Then load the page and read the end of both logs. To roll back, check out the
+previous tag and repeat the same steps.
+
+- **Stop first:** Windows locks the files of a running Python, `.venv` included,
+  so `uv sync` against the running app can fail partway and leave the
+  environment half updated.
+- **`check_env.py` before starting:** run natively, a `.env` key that a release
+  removed or renamed stops the backend at startup. Under the task that failure
+  only shows in `logs\server.log`.
+- **`uv sync` by hand:** `uv run` in the script would sync anyway, but out of
+  sight in session 0. Doing it interactively shows any download or build error
+  and makes the task's start quick.
+- Browser tabs left open across the update need a reload.
+
+### Docker on the same PC
+
+Docker and the native scripts use the same ports, 8000 and 8050, so only one of
+them can run at a time. `start_uv_local.bat` refuses to start while a container
+holds either port. Containers started from the plain `compose.yaml` have no
+restart policy and do not come back after a reboot unless someone starts them;
+`prod` ones do. If docker is installed but not meant to run the app, remove the
+old containers and tell whoever administers the PC that the app runs natively
+from the scheduled task.

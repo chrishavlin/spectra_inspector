@@ -255,8 +255,9 @@ stop_uv_local.bat
 ```
 
 The processes survive a remote desktop disconnect but not a log off; for a
-service that outlives the login session, register the commands as a Windows
-service or a scheduled task instead. A copy started by a scheduled task at boot
-runs in session 0, and `stop_uv_local.bat` can only stop it when run from an
-administrator prompt; without elevation it says so, stops the copies in your own
-session, and lists whatever still listens on 8000 and 8050.
+service that outlives the login session, or starts at boot, see
+[Tips for a Windows deployment](DEPLOYMENT.md#tips-for-a-windows-deployment). A
+copy started by a scheduled task at boot runs in session 0, and
+`stop_uv_local.bat` can only stop it when run from an administrator prompt;
+without elevation it says so, stops the copies in your own session, and lists
+whatever still listens on 8000 and 8050.
