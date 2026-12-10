@@ -4,7 +4,7 @@ How to run the stack on a server with `./start_docker.sh prod`: the two app
 containers behind a [Caddy](https://caddyserver.com) reverse proxy that
 terminates TLS with a Let's Encrypt certificate and restricts access. For
 development, and for the `.env` files both modes need, see the
-[README](README.md). A Windows PC runs the app natively instead: see
+[README](README.md). On Windows, running natively with uv is much faster: see
 [Tips for a Windows deployment](#tips-for-a-windows-deployment).
 
 ## What `prod` runs
@@ -247,9 +247,9 @@ root.
 
 ## Tips for a Windows deployment
 
-The docker stack above does not run on Windows (gunicorn does not), so a Windows
-PC runs the app natively with uv through `start_uv_local.bat` and
-`stop_uv_local.bat`; see
+The docker stack runs on Windows under Docker Desktop, but it is much slower
+there than running the app natively with uv. On a Windows PC, run it natively
+through `start_uv_local.bat` and `stop_uv_local.bat`; see
 [Start both in the background (Windows)](README.md#start-both-in-the-background-windows)
 for what the scripts do. The tips below are for a PC, such as a lab instrument
 PC in desktop mode, where the app should come back on its own after a reboot.
