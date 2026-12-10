@@ -256,19 +256,7 @@ PC in desktop mode, where the app should come back on its own after a reboot.
 The examples use `C:\path\to\spectra_inspector` for the checkout and
 `DOMAIN\user` for the account that runs the app.
 
-### Choosing how it starts
-
-- **Someone logs in after every reboot:** put a shortcut to `start_uv_local.bat`
-  in the Startup folder (Win + R, `shell:startup`). The app then runs in that
-  user's session, exactly as if started by hand.
-- **Nobody logs in, for example after a Windows Update reboot:** register an
-  at-startup scheduled task, as below. The Startup folder and an at-logon task
-  do not help here.
-- **Auto-restart on a crash, or `net start` / `net stop`:** register the backend
-  and frontend as two Windows services with a service wrapper such as
-  [NSSM](https://nssm.cc/). Not covered here.
-
-### Registering the start-at-boot task
+### Registering a start-at-boot task
 
 From an administrator PowerShell:
 
@@ -288,8 +276,6 @@ Register-ScheduledTask -TaskName "Spectra Inspector" -Action $action -Trigger $t
   data root on a network share needs a task with a stored password instead, and
   a UNC path (`\\server\share\...`), because mapped drive letters do not exist
   in the task's session.
-- `schtasks /create ... /ru DOMAIN\user /np` is meant to do the same, but asked
-  for a password anyway with a domain account; `Register-ScheduledTask` did not.
 - The task runs as the same account that installed the app, so it shares its uv
   install (`%USERPROFILE%\.local\bin`, which the script adds to `PATH`), uv
   cache and `.venv`s.
@@ -298,17 +284,13 @@ Register-ScheduledTask -TaskName "Spectra Inspector" -Action $action -Trigger $t
   again.
 - `RunLevel Limited` runs it without elevation, which the app does not need.
 
-Start it once without rebooting, then load http://127.0.0.1:8050:
+To start it once manually without rebooting:
 
 ```powershell
 Start-ScheduledTask "Spectra Inspector"
 ```
 
-Then reboot, log in without starting anything and check again. If the app is not
-up, look at `(Get-ScheduledTaskInfo "Spectra Inspector").LastTaskResult` and
-`logs\start_uv_local.log`. A logon failure there usually means the domain
-controller was not reachable yet at boot, which S4U needs: lengthen
-`$trigger.Delay`, or ask IT for a local service account.
+then load http://127.0.0.1:8050 to check.
 
 ### Operating the task's copy
 
