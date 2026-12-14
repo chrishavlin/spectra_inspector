@@ -37,7 +37,9 @@ def load_spd_into_memmap(
     nx = header["nPoints"]
     ny = header["nLines"]
     nCh = header["nChannels"]
-    offset = header["dataOffset"]
+    # np.memmap computes ``file size - offset``, which overflows for files over
+    # 4 GiB if the offset is left as the header's np.uint32
+    offset = int(header["dataOffset"])
     nbytes = str(header["countBytes"])
     data_type = {"1": "u1", "2": "u2", "4": "u4"}[nbytes]
 
