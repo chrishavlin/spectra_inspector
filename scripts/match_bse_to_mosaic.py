@@ -1,3 +1,14 @@
+# /// script
+# requires-python = ">=3.12"
+# dependencies = [
+#   "mosaic-inset-mapper",
+#   "spectra_inspector_server",
+# ]
+#
+# [tool.uv.sources]
+# mosaic-inset-mapper = { git = "https://github.com/chrishavlin/mosaic-inset-mapper" }
+# spectra_inspector_server = { path = "../packages/spectra_inspector_server" }
+# ///
 """Locate each EDAX map's BSE image on its sample's BSE mosaic.
 
 Every EDAX fileset carries a ``.bmp`` BSE image of the mapped area, and sits
@@ -26,18 +37,18 @@ have a registration and its overlay exists; otherwise all of its maps are
 registered again, so that the overlay shows them all. ``--overwrite`` redoes
 everything.
 
-Run it from the server package so that the server is importable, adding the
-mapper to the environment::
+Run it with uv from anywhere in the repository; uv builds an environment with
+the mapper and this checkout's server package from the header above::
 
-    cd packages/spectra_inspector_server
-    uv run --with "mosaic-inset-mapper @ git+https://github.com/chrishavlin/mosaic-inset-mapper" \\
-        python ../../scripts/match_bse_to_mosaic.py C-36
-    uv run --with ... python ../../scripts/match_bse_to_mosaic.py --all
+    uv run scripts/match_bse_to_mosaic.py C-36
+    uv run scripts/match_bse_to_mosaic.py --all
+    uv run scripts/match_bse_to_mosaic.py C-36 --dry-run
 
 ``SAMPLE`` is a directory: an absolute path inside the data root, a path
 relative to the data root, or the name of exactly one directory anywhere below
 it. The data root is read from the server's settings unless ``--data-root`` is
-given.
+given. Settings come from the server package's ``.env``, wherever the
+script is run from.
 """
 
 from __future__ import annotations
@@ -64,9 +75,15 @@ from mosaic_inset_mapper import (
 from spectra_inspector_server._file_tree_handling import EDAXPathHandler
 from spectra_inspector_server._logging import spectraLogger
 from spectra_inspector_server.model import EDAX_file_set
-from spectra_inspector_server.settings import ENV_PREFIX, Settings
+from spectra_inspector_server.settings import ENV_FILE, ENV_PREFIX, Settings
 
 MOSAIC_GLOB = "C-* BSE Map.png"
+SERVER_ENV_FILE = (
+    Path(__file__).resolve().parent.parent
+    / "packages"
+    / "spectra_inspector_server"
+    / ENV_FILE
+)
 
 
 @dataclass(frozen=True)
@@ -346,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
     data_root: Path | None = args.data_root
     allow_mixed_basenames: bool = args.allow_mixed_basenames
     if data_root is None or not allow_mixed_basenames:
-        settings = Settings()
+        settings = Settings(_env_file=SERVER_ENV_FILE)  # type: ignore[call-arg]
         if data_root is None:
             data_root = Path(settings.data_root)
         allow_mixed_basenames = (
