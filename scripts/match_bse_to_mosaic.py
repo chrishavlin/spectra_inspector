@@ -37,6 +37,10 @@ have a registration and its overlay exists; otherwise all of its maps are
 registered again, so that the overlay shows them all. ``--overwrite`` redoes
 everything.
 
+``--workers N`` processes N mosaics at once, each in its own process holding
+its mosaic in memory. A mosaic and all of its maps are one task, so this
+speeds up ``--all`` but not a sample with a single mosaic.
+
 Run it with uv from anywhere in the repository; uv builds an environment with
 the mapper and this checkout's server package from the header above::
 
@@ -57,8 +61,10 @@ import argparse
 import dataclasses
 import json
 import logging
+import os
 import sys
 from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -232,28 +238,27 @@ def write_registration(
         entry.check_path.unlink(missing_ok=True)
 
 
+def is_done(mosaic: Path, entries: list[MapEntry]) -> bool:
+    return (
+        all(e.json_path.is_file() for e in entries) and overlay_path(mosaic).is_file()
+    )
+
+
 def process_mosaic(
     mosaic: Path,
     entries: list[MapEntry],
     config: LocateConfig,
     data_root: Path,
-    overwrite: bool,
-    counts: Counter[str],
-) -> None:
-    done = (
-        all(e.json_path.is_file() for e in entries) and overlay_path(mosaic).is_file()
-    )
-    if done and not overwrite:
-        spectraLogger.info("%s: all %d maps already registered", mosaic, len(entries))
-        counts["already done"] += len(entries)
-        return
-
+) -> Counter[str]:
+    """Register every map of one mosaic and draw its overlay; failures are
+    logged and counted, never raised."""
+    counts: Counter[str] = Counter()
     try:
         mosaic_image = load_gray(mosaic, config)
     except (OSError, ValueError):
         spectraLogger.warning("could not read mosaic %s", mosaic, exc_info=True)
         counts["unreadable mosaic"] += len(entries)
-        return
+        return counts
 
     readable: list[tuple[MapEntry, np.ndarray]] = []
     for entry in entries:
@@ -299,6 +304,68 @@ def process_mosaic(
             spectraLogger.warning(
                 "could not write the overlay of %s", mosaic, exc_info=True
             )
+    return counts
+
+
+def _init_worker(log_level: int, cv2_threads: int) -> None:
+    spectraLogger.setLevel(log_level)
+    logging.getLogger().setLevel(log_level)
+    cv2.setNumThreads(cv2_threads)
+
+
+def _process_in_worker(
+    task: tuple[Path, list[MapEntry], LocateConfig, Path],
+) -> Counter[str]:
+    return process_mosaic(*task)
+
+
+def run(
+    groups: dict[Path, list[MapEntry]],
+    config: LocateConfig,
+    data_root: Path,
+    overwrite: bool,
+    workers: int,
+) -> Counter[str]:
+    """Process each mosaic in ``groups``, over ``workers`` processes when more
+    than one. A mosaic is one task, so a sample with one mosaic gains nothing
+    from more workers. Each worker gets an even share of OpenCV's threads."""
+    counts: Counter[str] = Counter()
+    tasks = []
+    for mosaic in sorted(groups):
+        entries = groups[mosaic]
+        if is_done(mosaic, entries) and not overwrite:
+            spectraLogger.info(
+                "%s: all %d maps already registered", mosaic, len(entries)
+            )
+            counts["already done"] += len(entries)
+        else:
+            tasks.append((mosaic, entries, config, data_root))
+    if not tasks:
+        return counts
+
+    if workers == 1:
+        for task in tasks:
+            counts.update(process_mosaic(*task))
+        return counts
+
+    # largest first, so a big mosaic does not start last and hold up the end
+    tasks.sort(key=lambda task: len(task[1]), reverse=True)
+    n_workers = min(workers, len(tasks))
+    cv2_threads = max(1, (os.cpu_count() or 1) // n_workers)
+    with ProcessPoolExecutor(
+        max_workers=n_workers,
+        initializer=_init_worker,
+        initargs=(spectraLogger.getEffectiveLevel(), cv2_threads),
+    ) as pool:
+        futures = {pool.submit(_process_in_worker, task): task for task in tasks}
+        for future in as_completed(futures):
+            mosaic, entries = futures[future][:2]
+            try:
+                counts.update(future.result())
+            except Exception:  # noqa: BLE001
+                spectraLogger.warning("%s: worker failed", mosaic, exc_info=True)
+                counts["worker failed"] += len(entries)
+    return counts
 
 
 def build_config(
@@ -354,6 +421,13 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("MIN", "MAX"),
         help="mosaic pixels per BSE pixel to search",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        metavar="N",
+        help="mosaics to process at once (default: 1)",
+    )
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
@@ -369,6 +443,8 @@ def main(argv: list[str] | None = None) -> int:
         allow_mixed_basenames = (
             allow_mixed_basenames or settings.db_allow_mixed_basenames
         )
+    if args.workers < 1:
+        parser.error(f"--workers must be at least 1, got {args.workers}")
     if not data_root.is_dir():
         parser.error(f"data root is not a directory: {data_root}")
 
@@ -401,15 +477,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {entry.name}: {_relative(entry.bmp, data_root)}")
         return 0
 
-    for mosaic in sorted(groups):
-        process_mosaic(
-            mosaic, groups[mosaic], config, data_root, args.overwrite, counts
-        )
+    counts.update(run(groups, config, data_root, args.overwrite, args.workers))
 
     summary = ", ".join(f"{n} {what}" for what, n in sorted(counts.items()))
     spectraLogger.info("done: %s", summary or "nothing to do")
     unreadable = counts["unreadable mosaic"] + counts["unreadable bmp"]
-    return 1 if unreadable or counts["write failed"] else 0
+    failed = counts["write failed"] + counts["worker failed"]
+    return 1 if unreadable or failed else 0
 
 
 if __name__ == "__main__":
