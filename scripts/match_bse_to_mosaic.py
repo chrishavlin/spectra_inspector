@@ -52,8 +52,9 @@ everything.
 ``--report PATH`` writes, after the run, a PowerPoint deck of the current
 state of every mosaic in scope, whether registered now or skipped as already
 done: a summary slide, then for each mosaic a slide of the mosaic beside its
-overlay, followed by a slide per map of the overlay beside its check image
-above its plain ``.bmp`` (the check image's contrast is stretched). It reads only the files
+overlay, followed by a slide per map of the mosaic with only that map
+outlined (plain if it was not located) beside its check image above its plain
+``.bmp`` (the check image's contrast is stretched). It reads only the files
 in the data tree, so a second run with ``--report`` and nothing left to do
 just writes the report. A PATH ending in ``.pptx`` gets one deck; any other
 PATH is a directory that gets ``<sample>_registration_report.pptx`` for a
@@ -560,6 +561,48 @@ def _load(
     return Loaded(_jpeg(image, max_px), (image.shape[1], image.shape[0]))
 
 
+def _shrunk_mosaic(mosaic: Path, max_px: int) -> tuple[np.ndarray, float] | None:
+    """The mosaic as 8-bit grayscale with its long edge at most ``max_px``,
+    and the factor it was shrunk by; ``None`` if it cannot be read."""
+    try:
+        image = load_gray(mosaic)
+    except (OSError, ValueError):
+        spectraLogger.warning("report: could not read %s", mosaic, exc_info=True)
+        return None
+    height, width = image.shape[:2]
+    factor = min(1.0, max_px / max(height, width))
+    if factor < 1:
+        size = (max(1, round(width * factor)), max(1, round(height * factor)))
+        image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+    return image, factor
+
+
+def _map_overlay(
+    shrunk: tuple[np.ndarray, float], registration: dict | None, label: str
+) -> Loaded:
+    """The shrunk mosaic with this one map outlined, or plain if the map has
+    no accepted location."""
+    image, factor = shrunk
+    corners = (registration or {}).get("corners")
+    if corners is None:
+        canvas = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+    else:
+        # pixel centres sit at integers, so scale about the outer corner
+        scaled = (np.asarray(corners, np.float64) + 0.5) * factor - 0.5
+        result = Result(
+            status=registration["status"],
+            transform=None,
+            corners=scaled,
+            scale=None,
+            rotation_deg=None,
+            scores=None,
+            tile_shifts=None,
+            other_candidates=(),
+        )
+        canvas = draw_overlay(image, result, [label])
+    return Loaded(_jpeg(canvas, None), (image.shape[1], image.shape[0]))
+
+
 def _place(slide: Slide, image: Loaded, box: tuple[float, float, float, float]) -> None:
     emu = [Emu(round(v)) for v in box]
     if image.data is not None:
@@ -713,8 +756,10 @@ def _add_row(slide: Slide, panels: list[tuple[str, Loaded]]) -> None:
         left += width + GAP
 
 
-def _add_map_panels(slide: Slide, overlay: Loaded, check: Loaded, bmp: Loaded) -> None:
-    """The overlay at left, captioned below; at right the check image above
+def _add_map_panels(
+    slide: Slide, overlay: Loaded, check: Loaded, bmp: Loaded, overlay_caption: str
+) -> None:
+    """The map's overlay at left, captioned below; at right the check image above
     the ``.bmp``, at one scale so that the ``.bmp`` lines up with the check's
     subset panel, both left-aligned, flush right and captioned at their left."""
     room_h = SLIDE_H - MAP_TOP - MAP_EDGE
@@ -729,7 +774,7 @@ def _add_map_panels(slide: Slide, overlay: Loaded, check: Loaded, bmp: Loaded) -
         round(overlay_w),
         CAPTION_H,
     )
-    _add_text(slide, caption_box, ["overlay"], 12, center=True)
+    _add_text(slide, caption_box, [overlay_caption], 12, center=True)
 
     (check_w, check_h), (bmp_w, bmp_h) = check.size, bmp.size
     right = SLIDE_W - MAP_EDGE
@@ -847,6 +892,7 @@ def write_report(
             mosaic_image.size,
         )
         _add_row(slide, [("mosaic", mosaic_image), ("overlay", overlay_image)])
+        shrunk = _shrunk_mosaic(mosaic, max_px)
         for entry in entries:
             status, details = _describe(registrations[entry])
             check = entry.check_path if entry.check_path.is_file() else None
@@ -871,7 +917,20 @@ def write_report(
                 else "no check image",
                 size=(2 * bmp_w + 10, bmp_h + CHECK_HEADER_PX),
             )
-            _add_map_panels(slide, overlay_image, check_image, bmp)
+            if shrunk is None:
+                map_overlay = Loaded(None, mosaic_image.size, "could not read mosaic")
+            else:
+                map_overlay = _map_overlay(
+                    shrunk, registrations[entry], entry.anchor.stem
+                )
+            located = (registrations[entry] or {}).get("corners") is not None
+            _add_map_panels(
+                slide,
+                map_overlay,
+                check_image,
+                bmp,
+                "overlay" if located else "mosaic (not located)",
+            )
 
     deck_plan.path.parent.mkdir(parents=True, exist_ok=True)
     deck.save(deck_plan.path)
