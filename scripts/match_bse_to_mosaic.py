@@ -52,8 +52,8 @@ everything.
 ``--report PATH`` writes, after the run, a PowerPoint deck of the current
 state of every mosaic in scope, whether registered now or skipped as already
 done: a summary slide, then for each mosaic a slide of the mosaic beside its
-overlay, followed by a slide per map of its check image beside its plain
-``.bmp`` (the check image's contrast is stretched). It reads only the files
+overlay, followed by a slide per map of the overlay beside its check image
+above its plain ``.bmp`` (the check image's contrast is stretched). It reads only the files
 in the data tree, so a second run with ``--report`` and nothing left to do
 just writes the report. A PATH ending in ``.pptx`` gets one deck; any other
 PATH is a directory that gets ``<sample>_registration_report.pptx`` for a
@@ -507,6 +507,13 @@ MARGIN = Inches(0.3)
 TITLE_H = Inches(1.0)
 CAPTION_H = Inches(0.35)
 GAP = Inches(0.2)
+# map slides: overlay at left, check above .bmp at right, captions rotated
+MAP_TOP = Inches(0.65)
+MAP_EDGE = Inches(0.15)
+OVERLAY_MAX_W = Inches(4.0)
+ROW_GAP = Inches(0.08)
+CHECK_HEADER_PX = 110
+DEFAULT_BMP_PX = (1024, 800)
 JPEG_QUALITY = 88
 STATUS_RGB = {
     "matched": RGBColor(0x1A, 0x7F, 0x37),
@@ -527,14 +534,59 @@ class Deck:
 
 
 @dataclass(frozen=True)
-class Panel:
-    """One image of a slide's row: a file, shrunk to ``max_px`` if given, or,
-    when ``path`` is ``None`` or unreadable, a box saying ``missing``."""
+class Loaded:
+    """An image ready to place: JPEG ``data``, or ``None`` for a box saying
+    ``missing``; ``size`` is the source's (width, height) in pixels, or a
+    stand-in for a missing one."""
 
-    caption: str
-    path: Path | None
-    max_px: int | None = None
+    data: bytes | None
+    size: tuple[int, int]
     missing: str = "missing"
+
+
+def _load(
+    path: Path | None,
+    max_px: int | None = None,
+    missing: str = "missing",
+    size: tuple[int, int] = (1, 1),
+) -> Loaded:
+    if path is None:
+        return Loaded(None, size, missing)
+    try:
+        image = _read_image(path)
+    except (OSError, ValueError):
+        spectraLogger.warning("report: could not read %s", path, exc_info=True)
+        return Loaded(None, size, "could not read")
+    return Loaded(_jpeg(image, max_px), (image.shape[1], image.shape[0]))
+
+
+def _place(slide: Slide, image: Loaded, box: tuple[float, float, float, float]) -> None:
+    emu = [Emu(round(v)) for v in box]
+    if image.data is not None:
+        slide.shapes.add_picture(io.BytesIO(image.data), *emu)
+        return
+    shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, *emu)
+    shape.fill.background()
+    shape.line.color.rgb = NEUTRAL_RGB
+    frame = shape.text_frame
+    frame.text = image.missing
+    frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+    frame.paragraphs[0].font.color.rgb = NEUTRAL_RGB
+
+
+def _side_caption(
+    slide: Slide, text: str, box: tuple[float, float, float, float]
+) -> None:
+    """``text`` reading bottom to top, centred along the left edge of the
+    image at ``box``. A shape rotates about its centre, so the unrotated box
+    is laid out around the centre the rotated one should have."""
+    left, top, _width, height = box
+    centre_x = left - CAPTION_H / 2 - Inches(0.03)
+    centre_y = top + height / 2
+    unrotated = (centre_x - height / 2, centre_y - CAPTION_H / 2, height, CAPTION_H)
+    _add_text(slide, tuple(round(v) for v in unrotated), [text], 12, center=True)
+    slide.shapes[-1].rotation = 270
 
 
 def plan_reports(
@@ -611,61 +663,88 @@ def _new_slide(
     subtitle: str,
     color: RGBColor = NEUTRAL_RGB,
     notes: list[str] | None = None,
+    one_line: bool = False,
 ) -> Slide:
+    """A blank slide with ``title`` above ``subtitle``, or with ``one_line``
+    both on the title's line, the subtitle in smaller type after it."""
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     width = SLIDE_W - 2 * MARGIN
-    _add_text(
-        slide, (MARGIN, MARGIN // 2, width, Inches(0.5)), [title], 24, color, True
-    )
-    _add_text(
-        slide, (MARGIN, MARGIN // 2 + Inches(0.5), width, Inches(0.4)), [subtitle], 13
-    )
+    if one_line:
+        box = slide.shapes.add_textbox(MARGIN, MARGIN // 2, width, Inches(0.5))
+        box.text_frame.word_wrap = True
+        paragraph = box.text_frame.paragraphs[0]
+        for text, size, bold, rgb in (
+            (title, 24, True, color),
+            (f"     {subtitle}", 13, False, NEUTRAL_RGB),
+        ):
+            run = paragraph.add_run()
+            run.text = text
+            run.font.size, run.font.bold, run.font.color.rgb = Pt(size), bold, rgb
+    else:
+        _add_text(
+            slide, (MARGIN, MARGIN // 2, width, Inches(0.5)), [title], 24, color, True
+        )
+        _add_text(
+            slide,
+            (MARGIN, MARGIN // 2 + Inches(0.5), width, Inches(0.4)),
+            [subtitle],
+            13,
+        )
     if notes:
         slide.notes_slide.notes_text_frame.text = "\n".join(notes)
     return slide
 
 
-def _add_row(slide: Slide, panels: list[Panel]) -> None:
+def _add_row(slide: Slide, panels: list[tuple[str, Loaded]]) -> None:
     """Lay ``panels`` out side by side at one height, as large as the slide
     allows, centred, each captioned below."""
-    loaded: list[tuple[Panel, bytes | None, float]] = []
-    for panel in panels:
-        data, aspect = None, 1.0
-        if panel.path is not None:
-            try:
-                image = _read_image(panel.path)
-                data = _jpeg(image, panel.max_px)
-                aspect = image.shape[1] / image.shape[0]
-            except (OSError, ValueError):
-                spectraLogger.warning(
-                    "report: could not read %s", panel.path, exc_info=True
-                )
-                panel = dataclasses.replace(panel, missing="could not read")
-        loaded.append((panel, data, aspect))
-
+    aspects = [image.size[0] / image.size[1] for _caption, image in panels]
     top = MARGIN + TITLE_H
     room_h = SLIDE_H - top - MARGIN - CAPTION_H
-    room_w = SLIDE_W - 2 * MARGIN - GAP * (len(loaded) - 1)
-    height = min(room_h, room_w / sum(a for _p, _d, a in loaded))
-    used_w = height * sum(a for _p, _d, a in loaded) + GAP * (len(loaded) - 1)
-    left = (SLIDE_W - used_w) / 2
+    room_w = SLIDE_W - 2 * MARGIN - GAP * (len(panels) - 1)
+    height = min(room_h, room_w / sum(aspects))
+    left = (SLIDE_W - height * sum(aspects) - GAP * (len(panels) - 1)) / 2
     top += (room_h - height) / 2
-    for panel, data, aspect in loaded:
+    for (caption, image), aspect in zip(panels, aspects, strict=True):
         width = height * aspect
-        box = (round(left), round(top), round(width), round(height))
-        if data is None:
-            shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, *(Emu(v) for v in box))
-            shape.fill.background()
-            shape.line.color.rgb = NEUTRAL_RGB
-            shape.text_frame.text = panel.missing
-            shape.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
-            shape.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
-            shape.text_frame.paragraphs[0].font.color.rgb = NEUTRAL_RGB
-        else:
-            slide.shapes.add_picture(io.BytesIO(data), *(Emu(v) for v in box))
-        caption_box = (round(left), round(top + height), round(width), round(CAPTION_H))
-        _add_text(slide, caption_box, [panel.caption], 12, center=True)
+        _place(slide, image, (left, top, width, height))
+        caption_box = (round(left), round(top + height), round(width), CAPTION_H)
+        _add_text(slide, caption_box, [caption], 12, center=True)
         left += width + GAP
+
+
+def _add_map_panels(slide: Slide, overlay: Loaded, check: Loaded, bmp: Loaded) -> None:
+    """The overlay at left, captioned below; at right the check image above
+    the ``.bmp``, at one scale so that the ``.bmp`` lines up with the check's
+    subset panel, both left-aligned, flush right and captioned at their left."""
+    room_h = SLIDE_H - MAP_TOP - MAP_EDGE
+    aspect = overlay.size[0] / overlay.size[1]
+    overlay_h = min(room_h - CAPTION_H, OVERLAY_MAX_W / aspect)
+    overlay_w = overlay_h * aspect
+    overlay_top = MAP_TOP + (room_h - CAPTION_H - overlay_h) / 2
+    _place(slide, overlay, (MAP_EDGE, overlay_top, overlay_w, overlay_h))
+    caption_box = (
+        MAP_EDGE,
+        round(overlay_top + overlay_h),
+        round(overlay_w),
+        CAPTION_H,
+    )
+    _add_text(slide, caption_box, ["overlay"], 12, center=True)
+
+    (check_w, check_h), (bmp_w, bmp_h) = check.size, bmp.size
+    right = SLIDE_W - MAP_EDGE
+    room_w = right - (MAP_EDGE + overlay_w + GAP + CAPTION_H)
+    scale = min(room_w / max(check_w, bmp_w), (room_h - ROW_GAP) / (check_h + bmp_h))
+    left = right - scale * max(check_w, bmp_w)
+    top = MAP_TOP + (room_h - ROW_GAP - scale * (check_h + bmp_h)) / 2
+    check_box = (left, top, scale * check_w, scale * check_h)
+    bmp_box = (left, top + scale * check_h + ROW_GAP, scale * bmp_w, scale * bmp_h)
+    for caption, image, box in (
+        ("registration check (contrast stretched)", check, check_box),
+        (".bmp as acquired", bmp, bmp_box),
+    ):
+        _place(slide, image, box)
+        _side_caption(slide, caption, box)
 
 
 def _load_registration(entry: MapEntry) -> dict | None:
@@ -760,18 +839,14 @@ def write_report(
             ],
         )
         overlay = overlay_path(mosaic)
-        _add_row(
-            slide,
-            [
-                Panel("mosaic", mosaic, max_px),
-                Panel(
-                    "overlay",
-                    overlay if overlay.is_file() else None,
-                    max_px,
-                    "no overlay",
-                ),
-            ],
+        mosaic_image = _load(mosaic, max_px)
+        overlay_image = _load(
+            overlay if overlay.is_file() else None,
+            max_px,
+            "no overlay",
+            mosaic_image.size,
         )
+        _add_row(slide, [("mosaic", mosaic_image), ("overlay", overlay_image)])
         for entry in entries:
             status, details = _describe(registrations[entry])
             check = entry.check_path if entry.check_path.is_file() else None
@@ -780,25 +855,23 @@ def write_report(
                 f"{entry.anchor.stem}  [{status}]",
                 details,
                 STATUS_RGB.get(status, NEUTRAL_RGB),
+                one_line=True,
                 notes=[
                     _relative(entry.bmp, data_root),
                     _relative(entry.json_path, data_root),
                     _relative(entry.check_path, data_root),
                 ],
             )
-            _add_row(
-                slide,
-                [
-                    Panel(
-                        "registration check (contrast stretched)",
-                        check,
-                        missing="no candidate location"
-                        if registrations[entry]
-                        else "no check image",
-                    ),
-                    Panel(".bmp as acquired", entry.bmp),
-                ],
+            bmp = _load(entry.bmp, size=DEFAULT_BMP_PX)
+            bmp_w, bmp_h = bmp.size
+            check_image = _load(
+                check,
+                missing="no candidate location"
+                if registrations[entry]
+                else "no check image",
+                size=(2 * bmp_w + 10, bmp_h + CHECK_HEADER_PX),
             )
+            _add_map_panels(slide, overlay_image, check_image, bmp)
 
     deck_plan.path.parent.mkdir(parents=True, exist_ok=True)
     deck.save(deck_plan.path)
