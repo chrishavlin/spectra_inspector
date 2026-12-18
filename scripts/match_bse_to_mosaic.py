@@ -28,7 +28,7 @@ Outputs, written into the data tree:
   to the mosaic patch it was matched to. Not written when there is no
   candidate location at all.
 - ``<mosaic stem>_overlay.png`` beside the mosaic: every located map outlined
-  on the mosaic and labelled with its name.
+  on the mosaic and labelled with the stem of its .spd file.
 
 A fileset with no ``.bmp``, with no mosaic above it, or with more than one
 mosaic in the nearest directory that has any is logged and skipped, as is an
@@ -293,7 +293,7 @@ def process_mosaic(
             )
             counts["write failed"] += 1
         results.append(result)
-        labels.append(entry.name)
+        labels.append(entry.fileset.spd.stem)
 
     if results:
         try:
