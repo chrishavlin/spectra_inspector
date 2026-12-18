@@ -687,6 +687,11 @@ def write_report(
     deck_plan: Deck, outcomes: Outcomes, data_root: Path, max_px: int
 ) -> None:
     """Write one deck: a summary, then per mosaic its slide and its maps'."""
+    spectraLogger.info(
+        "report: writing %s (%d maps)...",
+        deck_plan.path,
+        sum(len(e) for e in deck_plan.groups.values()),
+    )
     deck = Presentation()
     deck.slide_width, deck.slide_height = SLIDE_W, SLIDE_H
     registrations = {
