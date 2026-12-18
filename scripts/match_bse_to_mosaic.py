@@ -92,6 +92,7 @@ import io
 import json
 import logging
 import os
+import re
 import sys
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -296,6 +297,12 @@ def group_by_mosaic(
             continue
         groups[mosaic].append(entry)
     return dict(groups)
+
+
+def natural_key(text: str | Path) -> list[str | int]:
+    """Sort key putting digit runs in numeric order: C-8 before C-43, Map 2
+    before Map 10."""
+    return [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", str(text))]
 
 
 def _relative(path: Path, data_root: Path) -> str:
@@ -542,7 +549,7 @@ def plan_reports(
         return [Deck(dest / f"{sample_dir.name}{REPORT_SUFFIX}", scope, groups, True)]
     stems = Counter(m.stem for m in groups)
     decks = []
-    for mosaic in sorted(groups):
+    for mosaic in sorted(groups, key=natural_key):
         name = mosaic.stem
         if stems[name] > 1:
             name = f"{mosaic.parent.name} {name}"
@@ -702,7 +709,7 @@ def write_report(
 
     summary_lines, notes = [], []
     totals: Counter[str] = Counter()
-    for mosaic in sorted(deck_plan.groups):
+    for mosaic in sorted(deck_plan.groups, key=natural_key):
         entries = deck_plan.groups[mosaic]
         counts = Counter(_describe(registrations[e])[0] for e in entries)
         totals.update(counts)
@@ -716,7 +723,7 @@ def write_report(
                 notes.append(f"{status}: {_relative(entry.anchor, data_root)}")
     if deck_plan.off_deck:
         for outcome in OFF_DECK_OUTCOMES:
-            maps = sorted(outcomes.get(outcome, []))
+            maps = sorted(outcomes.get(outcome, []), key=natural_key)
             if maps:
                 summary_lines.append(
                     f"{LISTED_OUTCOMES[outcome]}, not in this report: {len(maps)}"
@@ -737,8 +744,10 @@ def write_report(
     )
     _add_text(slide, body, summary_lines, 14)
 
-    for mosaic in sorted(deck_plan.groups):
-        entries = sorted(deck_plan.groups[mosaic], key=lambda e: e.anchor.stem)
+    for mosaic in sorted(deck_plan.groups, key=natural_key):
+        entries = sorted(
+            deck_plan.groups[mosaic], key=lambda e: natural_key(e.anchor.stem)
+        )
         counts = Counter(_describe(registrations[e])[0] for e in entries)
         tally = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
         slide = _new_slide(
