@@ -52,9 +52,11 @@ everything.
 ``--report PATH`` writes, after the run, a PowerPoint deck of the current
 state of every mosaic in scope, whether registered now or skipped as already
 done: a summary slide, then for each mosaic a slide of the mosaic beside its
-overlay, followed by a slide per map of the mosaic with only that map
-outlined (plain if it was not located) beside its check image above its plain
-``.bmp`` (the check image's contrast is stretched). It reads only the files
+overlay, followed by a slide per map: the mosaic around that map with only it
+outlined (the whole mosaic, plain, if it was not located) beside its check
+image, below which are its plain ``.bmp`` and the mosaic inside its outline,
+sampled on the ``.bmp``'s pixels (only the check image's contrast is
+stretched). It reads only the files
 in the data tree, so a second run with ``--report`` and nothing left to do
 just writes the report. A PATH ending in ``.pptx`` gets one deck; any other
 PATH is a directory that gets ``<sample>_registration_report.pptx`` for a
@@ -512,6 +514,10 @@ GAP = Inches(0.2)
 MAP_TOP = Inches(0.65)
 MAP_EDGE = Inches(0.15)
 OVERLAY_MAX_W = Inches(4.0)
+# a map's overlay: margin around its outline, as a multiple of the outline's
+# longer side, and the long edge of the crop in pixels
+CROP_MARGIN = 1.0
+CROP_PX = 1200
 ROW_GAP = Inches(0.08)
 CHECK_HEADER_PX = 110
 DEFAULT_BMP_PX = (1024, 800)
@@ -561,46 +567,78 @@ def _load(
     return Loaded(_jpeg(image, max_px), (image.shape[1], image.shape[0]))
 
 
-def _shrunk_mosaic(mosaic: Path, max_px: int) -> tuple[np.ndarray, float] | None:
-    """The mosaic as 8-bit grayscale with its long edge at most ``max_px``,
-    and the factor it was shrunk by; ``None`` if it cannot be read."""
+def _read_mosaic(mosaic: Path) -> np.ndarray | None:
+    """The mosaic as 8-bit grayscale, or ``None`` if it cannot be read."""
     try:
-        image = load_gray(mosaic)
+        return load_gray(mosaic)
     except (OSError, ValueError):
         spectraLogger.warning("report: could not read %s", mosaic, exc_info=True)
         return None
+
+
+def _resized(image: np.ndarray, long_edge: int) -> tuple[np.ndarray, float]:
+    """``image`` with its long edge at ``long_edge`` pixels, and the factor.
+    Enlarging keeps nearest pixels, so the mosaic's own resolution shows."""
     height, width = image.shape[:2]
-    factor = min(1.0, max_px / max(height, width))
-    if factor < 1:
-        size = (max(1, round(width * factor)), max(1, round(height * factor)))
-        image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
-    return image, factor
+    factor = long_edge / max(height, width)
+    if factor == 1:
+        return image, factor
+    size = (max(1, round(width * factor)), max(1, round(height * factor)))
+    interpolation = cv2.INTER_AREA if factor < 1 else cv2.INTER_NEAREST
+    return cv2.resize(image, size, interpolation=interpolation), factor
 
 
 def _map_overlay(
-    shrunk: tuple[np.ndarray, float], registration: dict | None, label: str
+    mosaic: np.ndarray, registration: dict | None, label: str, max_px: int
 ) -> Loaded:
-    """The shrunk mosaic with this one map outlined, or plain if the map has
-    no accepted location."""
-    image, factor = shrunk
+    """The mosaic around this one map, cropped to its outline with a margin of
+    ``CROP_MARGIN`` times the outline's longer side all round, and the map
+    outlined; the whole mosaic, plain, if the map has no accepted location."""
     corners = (registration or {}).get("corners")
     if corners is None:
+        image, _factor = _resized(mosaic, min(max_px, max(mosaic.shape)))
         canvas = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
-    else:
-        # pixel centres sit at integers, so scale about the outer corner
-        scaled = (np.asarray(corners, np.float64) + 0.5) * factor - 0.5
-        result = Result(
-            status=registration["status"],
-            transform=None,
-            corners=scaled,
-            scale=None,
-            rotation_deg=None,
-            scores=None,
-            tile_shifts=None,
-            other_candidates=(),
-        )
-        canvas = draw_overlay(image, result, [label])
+        return Loaded(_jpeg(canvas, None), (image.shape[1], image.shape[0]))
+    points = np.asarray(corners, np.float64)
+    low, high = points.min(axis=0), points.max(axis=0)
+    margin = CROP_MARGIN * max(high - low)
+    height, width = mosaic.shape[:2]
+    x0, y0 = (max(0, int(v)) for v in np.floor(low - margin))
+    x1 = min(width, int(np.ceil(high[0] + margin)) + 1)
+    y1 = min(height, int(np.ceil(high[1] + margin)) + 1)
+    image, factor = _resized(mosaic[y0:y1, x0:x1], min(max_px, CROP_PX))
+    # pixel centres sit at integers, so scale about the outer corner
+    scaled = (points - (x0, y0) + 0.5) * factor - 0.5
+    result = Result(
+        status=registration["status"],
+        transform=None,
+        corners=scaled,
+        scale=None,
+        rotation_deg=None,
+        scores=None,
+        tile_shifts=None,
+        other_candidates=(),
+    )
+    canvas = draw_overlay(image, result, [label])
     return Loaded(_jpeg(canvas, None), (image.shape[1], image.shape[0]))
+
+
+def _mosaic_patch(
+    mosaic: np.ndarray, registration: dict | None, size: tuple[int, int]
+) -> Loaded:
+    """The mosaic inside the map's outline, sampled on the ``.bmp``'s pixel
+    grid of ``size`` (width, height) as the check image's mosaic panel is,
+    but with its contrast as it is."""
+    transform = (registration or {}).get("transform")
+    if transform is None:
+        return Loaded(None, size, "not located")
+    patch = cv2.warpAffine(
+        mosaic,
+        np.asarray(transform, np.float64),
+        size,
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+    )
+    return Loaded(_jpeg(cv2.cvtColor(patch, cv2.COLOR_GRAY2BGR), None), size)
 
 
 def _place(slide: Slide, image: Loaded, box: tuple[float, float, float, float]) -> None:
@@ -619,17 +657,22 @@ def _place(slide: Slide, image: Loaded, box: tuple[float, float, float, float]) 
 
 
 def _side_caption(
-    slide: Slide, text: str, box: tuple[float, float, float, float]
+    slide: Slide,
+    text: str,
+    box: tuple[float, float, float, float],
+    right: bool = False,
 ) -> None:
-    """``text`` reading bottom to top, centred along the left edge of the
-    image at ``box``. A shape rotates about its centre, so the unrotated box
-    is laid out around the centre the rotated one should have."""
-    left, top, _width, height = box
-    centre_x = left - CAPTION_H / 2 - Inches(0.03)
+    """``text`` centred along the left edge of the image at ``box``, reading
+    bottom to top, or with ``right`` along its right edge, reading top to
+    bottom. A shape rotates about its centre, so the unrotated box is laid
+    out around the centre the rotated one should have."""
+    left, top, width, height = box
+    offset = CAPTION_H / 2 + Inches(0.03)
+    centre_x = left + width + offset if right else left - offset
     centre_y = top + height / 2
     unrotated = (centre_x - height / 2, centre_y - CAPTION_H / 2, height, CAPTION_H)
     _add_text(slide, tuple(round(v) for v in unrotated), [text], 12, center=True)
-    slide.shapes[-1].rotation = 270
+    slide.shapes[-1].rotation = 90 if right else 270
 
 
 def plan_reports(
@@ -757,11 +800,18 @@ def _add_row(slide: Slide, panels: list[tuple[str, Loaded]]) -> None:
 
 
 def _add_map_panels(
-    slide: Slide, overlay: Loaded, check: Loaded, bmp: Loaded, overlay_caption: str
+    slide: Slide,
+    overlay: Loaded,
+    check: Loaded,
+    bmp: Loaded,
+    patch: Loaded,
+    overlay_caption: str,
 ) -> None:
-    """The map's overlay at left, captioned below; at right the check image above
-    the ``.bmp``, at one scale so that the ``.bmp`` lines up with the check's
-    subset panel, both left-aligned, flush right and captioned at their left."""
+    """The map's overlay at left, captioned below; at right the check image
+    above the ``.bmp`` and the mosaic ``patch``, at one scale so that the
+    ``.bmp`` lines up below the check's subset panel and the patch below its
+    mosaic panel. The check and ``.bmp`` are captioned at their left, the
+    patch at its right."""
     room_h = SLIDE_H - MAP_TOP - MAP_EDGE
     aspect = overlay.size[0] / overlay.size[1]
     overlay_h = min(room_h - CAPTION_H, OVERLAY_MAX_W / aspect)
@@ -777,19 +827,26 @@ def _add_map_panels(
     _add_text(slide, caption_box, [overlay_caption], 12, center=True)
 
     (check_w, check_h), (bmp_w, bmp_h) = check.size, bmp.size
-    right = SLIDE_W - MAP_EDGE
+    patch_w, patch_h = patch.size
+    # the check is the subset panel and the mosaic panel, 10 pixels apart
+    row_w = max(check_w, bmp_w + 10 + patch_w)
+    row_h = max(bmp_h, patch_h)
+    right = SLIDE_W - MAP_EDGE - CAPTION_H
     room_w = right - (MAP_EDGE + overlay_w + GAP + CAPTION_H)
-    scale = min(room_w / max(check_w, bmp_w), (room_h - ROW_GAP) / (check_h + bmp_h))
-    left = right - scale * max(check_w, bmp_w)
-    top = MAP_TOP + (room_h - ROW_GAP - scale * (check_h + bmp_h)) / 2
+    scale = min(room_w / row_w, (room_h - ROW_GAP) / (check_h + row_h))
+    left = right - scale * row_w
+    top = MAP_TOP + (room_h - ROW_GAP - scale * (check_h + row_h)) / 2
+    bottom = top + scale * check_h + ROW_GAP
     check_box = (left, top, scale * check_w, scale * check_h)
-    bmp_box = (left, top + scale * check_h + ROW_GAP, scale * bmp_w, scale * bmp_h)
-    for caption, image, box in (
-        ("registration check (contrast stretched)", check, check_box),
-        ("raw input image", bmp, bmp_box),
+    bmp_box = (left, bottom, scale * bmp_w, scale * bmp_h)
+    patch_box = (right - scale * patch_w, bottom, scale * patch_w, scale * patch_h)
+    for caption, image, box, at_right in (
+        ("registration check (contrast stretched)", check, check_box, False),
+        ("raw input image", bmp, bmp_box, False),
+        ("raw mosaic, matched area", patch, patch_box, True),
     ):
         _place(slide, image, box)
-        _side_caption(slide, caption, box)
+        _side_caption(slide, caption, box, at_right)
 
 
 def _load_registration(entry: MapEntry) -> dict | None:
@@ -892,7 +949,7 @@ def write_report(
             mosaic_image.size,
         )
         _add_row(slide, [("mosaic", mosaic_image), ("overlay", overlay_image)])
-        shrunk = _shrunk_mosaic(mosaic, max_px)
+        gray = _read_mosaic(mosaic)
         for entry in entries:
             status, details = _describe(registrations[entry])
             check = entry.check_path if entry.check_path.is_file() else None
@@ -917,18 +974,26 @@ def write_report(
                 else "no check image",
                 size=(2 * bmp_w + 10, bmp_h + CHECK_HEADER_PX),
             )
-            if shrunk is None:
+            registration = registrations[entry]
+            if gray is None:
                 map_overlay = Loaded(None, mosaic_image.size, "could not read mosaic")
+                patch = Loaded(None, bmp.size, "could not read mosaic")
             else:
                 map_overlay = _map_overlay(
-                    shrunk, registrations[entry], entry.anchor.stem
+                    gray, registration, entry.anchor.stem, max_px
                 )
-            located = (registrations[entry] or {}).get("corners") is not None
+                patch = (
+                    _mosaic_patch(gray, registration, bmp.size)
+                    if bmp.data is not None
+                    else Loaded(None, bmp.size, "could not read .bmp")
+                )
+            located = (registration or {}).get("corners") is not None
             _add_map_panels(
                 slide,
                 map_overlay,
                 check_image,
                 bmp,
+                patch,
                 "overlay" if located else "mosaic (not located)",
             )
 
