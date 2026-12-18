@@ -19,16 +19,27 @@ registers the ``.bmp`` on it with ``mosaic-inset-mapper``. Filesets are found
 with the server's own scan, so scan exclusions and
 ``SPECTRA_INSPECTOR_DB_ALLOW_MIXED_BASENAMES`` apply as they do in the app.
 
-Outputs, written into the data tree:
+``--find-bmps``, for a single sample only, skips the server's scan and
+registers every ``.bmp`` below the sample directory instead, with or without
+an EDAX map beside it: spectrum acquisitions exported without a ``.spc``, for
+one, are not maps to the server. Any ``.bmp`` is taken for a BSE image, so a
+stray one ends up ``not_found``.
 
-- ``<basename>_registration.json`` beside the fileset: the library's result
+``--exclude PATTERN``, repeatable, leaves out paths as a pattern of the data
+root's ``scan_exclude.yaml`` does (same syntax, relative to the data root), on
+top of that file's own patterns, without hiding anything from the app.
+
+Outputs, written into the data tree, are named after the map's ``.spd``, or
+with ``--find-bmps`` after the ``.bmp`` (the same name for an ordinary map):
+
+- ``<basename>_registration.json`` beside it: the library's result
   (status ``matched``, ``review`` or ``not_found``, corners, scale, rotation,
   scores), the inputs relative to the data root and the configuration used.
-- ``<basename>_registration_check.png`` beside the fileset: the BSE image next
+- ``<basename>_registration_check.png`` beside it: the BSE image next
   to the mosaic patch it was matched to. Not written when there is no
   candidate location at all.
 - ``<mosaic stem>_overlay.png`` beside the mosaic: every located map outlined
-  on the mosaic and labelled with the stem of its .spd file.
+  on the mosaic and labelled with its basename.
 
 A fileset with no ``.bmp``, with no mosaic above it, or with more than one
 mosaic in the nearest directory that has any is logged and skipped, as is an
@@ -47,6 +58,9 @@ the mapper and this checkout's server package from the header above::
     uv run scripts/match_bse_to_mosaic.py C-36
     uv run scripts/match_bse_to_mosaic.py --all
     uv run scripts/match_bse_to_mosaic.py C-36 --dry-run
+    uv run scripts/match_bse_to_mosaic.py C-2 --find-bmps
+    uv run scripts/match_bse_to_mosaic.py --all \\
+        --exclude "test of server data" --exclude "for chris student data"
 
 ``SAMPLE`` is a directory: an absolute path inside the data root, a path
 relative to the data root, or the name of exactly one directory anywhere below
@@ -78,6 +92,10 @@ from mosaic_inset_mapper import (
     load_gray,
     locate_many,
 )
+from spectra_inspector_server._database.scan_exclude import (
+    ScanExclusions,
+    load_scan_exclusions,
+)
 from spectra_inspector_server._file_tree_handling import EDAXPathHandler
 from spectra_inspector_server._logging import spectraLogger
 from spectra_inspector_server.model import EDAX_file_set
@@ -98,7 +116,8 @@ LISTED_OUTCOMES = {
 }
 
 Outcomes = defaultdict[str, list[str]]
-"""Outcome -> the maps (.spd paths relative to the data root) that had it."""
+"""Outcome -> the maps that had it, by the path of their .spd (their .bmp
+with ``--find-bmps``) relative to the data root."""
 SERVER_ENV_FILE = (
     Path(__file__).resolve().parent.parent
     / "packages"
@@ -109,19 +128,22 @@ SERVER_ENV_FILE = (
 
 @dataclass(frozen=True)
 class MapEntry:
+    """One BSE image to register. ``anchor`` is the file its outputs sit
+    beside and are named after: the map's ``.spd``, or the ``.bmp`` itself
+    when there is no map."""
+
     name: str
-    fileset: EDAX_file_set
     bmp: Path
+    anchor: Path
+    spd: Path | None = None
 
     @property
     def json_path(self) -> Path:
-        return self.fileset.spd.parent / f"{self.fileset.spd.stem}_registration.json"
+        return self.anchor.parent / f"{self.anchor.stem}_registration.json"
 
     @property
     def check_path(self) -> Path:
-        return (
-            self.fileset.spd.parent / f"{self.fileset.spd.stem}_registration_check.png"
-        )
+        return self.anchor.parent / f"{self.anchor.stem}_registration_check.png"
 
 
 def overlay_path(mosaic: Path) -> Path:
@@ -194,21 +216,62 @@ def scan_filesets(
     return dict(ph.database.available_maps)
 
 
-def group_by_mosaic(
-    filesets: dict[str, EDAX_file_set], data_root: Path, outcomes: Outcomes
-) -> dict[Path, list[MapEntry]]:
-    groups: dict[Path, list[MapEntry]] = defaultdict(list)
+def build_exclusions(data_root: Path, extra: list[str]) -> ScanExclusions:
+    """The data root's ``scan_exclude.yaml`` patterns plus ``extra``."""
+    from_file = load_scan_exclusions(data_root)
+    return ScanExclusions(data_root, [*from_file.patterns, *extra])
+
+
+def entries_from_filesets(
+    filesets: dict[str, EDAX_file_set],
+    exclusions: ScanExclusions,
+    data_root: Path,
+    outcomes: Outcomes,
+) -> list[MapEntry]:
+    entries = []
     for name in sorted(filesets):
         fileset = filesets[name]
+        if exclusions.excludes(fileset.spd):
+            continue
         if fileset.bmp is None or not fileset.bmp.is_file():
             spectraLogger.warning("%s: no .bmp in %s", name, fileset.spd.parent)
             outcomes["no bmp"].append(_relative(fileset.spd, data_root))
             continue
-        mosaic = find_mosaic(fileset.spd.parent, data_root)
+        entries.append(MapEntry(name, fileset.bmp, fileset.spd, fileset.spd))
+    return entries
+
+
+def find_bmps(
+    sample_dir: Path, exclusions: ScanExclusions, data_root: Path
+) -> list[MapEntry]:
+    """Every ``.bmp`` below ``sample_dir`` that ``exclusions`` lets through,
+    excluded directories not entered."""
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(sample_dir):
+        directory = Path(dirpath)
+        dirnames[:] = sorted(
+            d for d in dirnames if not exclusions.excludes(directory / d)
+        )
+        for filename in sorted(filenames):
+            path = directory / filename
+            if path.suffix.lower() == ".bmp" and not exclusions.excludes(path):
+                spd = path.with_suffix(".spd")
+                entries.append(
+                    MapEntry(path.stem, path, path, spd if spd.is_file() else None)
+                )
+    return entries
+
+
+def group_by_mosaic(
+    entries: list[MapEntry], data_root: Path, outcomes: Outcomes
+) -> dict[Path, list[MapEntry]]:
+    groups: dict[Path, list[MapEntry]] = defaultdict(list)
+    for entry in entries:
+        mosaic = find_mosaic(entry.anchor.parent, data_root)
         if mosaic is None:
-            outcomes["no mosaic"].append(_relative(fileset.spd, data_root))
+            outcomes["no mosaic"].append(_relative(entry.anchor, data_root))
             continue
-        groups[mosaic].append(MapEntry(name, fileset, fileset.bmp))
+        groups[mosaic].append(entry)
     return dict(groups)
 
 
@@ -242,7 +305,7 @@ def write_registration(
             "map": entry.name,
             "subset": _relative(entry.bmp, data_root),
             "mosaic": _relative(mosaic, data_root),
-            "spd": _relative(entry.fileset.spd, data_root),
+            "spd": _relative(entry.spd, data_root) if entry.spd else None,
         },
         "config": config.to_dict(),
     }
@@ -273,7 +336,7 @@ def process_mosaic(
     except (OSError, ValueError):
         spectraLogger.warning("could not read mosaic %s", mosaic, exc_info=True)
         outcomes["unreadable mosaic"].extend(
-            _relative(e.fileset.spd, data_root) for e in entries
+            _relative(e.anchor, data_root) for e in entries
         )
         return outcomes
 
@@ -283,7 +346,7 @@ def process_mosaic(
             readable.append((entry, load_gray(entry.bmp, config)))
         except (OSError, ValueError):
             spectraLogger.warning("could not read %s", entry.bmp, exc_info=True)
-            outcomes["unreadable bmp"].append(_relative(entry.fileset.spd, data_root))
+            outcomes["unreadable bmp"].append(_relative(entry.anchor, data_root))
 
     spectraLogger.info("%s: registering %d maps", mosaic, len(readable))
     results: list[Result] = []
@@ -299,8 +362,8 @@ def process_mosaic(
             result.scale,
             result.rotation_deg,
         )
-        spd = _relative(entry.fileset.spd, data_root)
-        outcomes[result.status].append(spd)
+        anchor = _relative(entry.anchor, data_root)
+        outcomes[result.status].append(anchor)
         try:
             write_registration(
                 entry, subset, mosaic_image, mosaic, result, config, data_root
@@ -309,9 +372,9 @@ def process_mosaic(
             spectraLogger.warning(
                 "%s: could not write its registration", entry.name, exc_info=True
             )
-            outcomes["write failed"].append(spd)
+            outcomes["write failed"].append(anchor)
         results.append(result)
-        labels.append(entry.fileset.spd.stem)
+        labels.append(entry.anchor.stem)
 
     if results:
         try:
@@ -356,7 +419,7 @@ def run(
                 "%s: all %d maps already registered", mosaic, len(entries)
             )
             outcomes["already done"].extend(
-                _relative(e.fileset.spd, data_root) for e in entries
+                _relative(e.anchor, data_root) for e in entries
             )
         else:
             tasks.append((mosaic, entries, config, data_root))
@@ -385,7 +448,7 @@ def run(
             except Exception:  # noqa: BLE001
                 spectraLogger.warning("%s: worker failed", mosaic, exc_info=True)
                 outcomes["worker failed"].extend(
-                    _relative(e.fileset.spd, data_root) for e in entries
+                    _relative(e.anchor, data_root) for e in entries
                 )
     return outcomes
 
@@ -402,8 +465,8 @@ def print_misses(outcomes: Outcomes) -> None:
         if not maps:
             continue
         print(f"\n{heading} ({len(maps)}):")
-        for spd in sorted(maps):
-            print(f"  {spd}")
+        for path in sorted(maps):
+            print(f"  {path}")
 
 
 def build_config(
@@ -450,6 +513,19 @@ def main(argv: list[str] | None = None) -> int:
         help="list each mosaic and its maps, and register nothing",
     )
     parser.add_argument(
+        "--find-bmps",
+        action="store_true",
+        help="register every .bmp below SAMPLE, map or not (not with --all)",
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="leave out paths matching PATTERN, relative to the data root, in "
+        "scan_exclude.yaml syntax; repeat for more patterns",
+    )
+    parser.add_argument(
         "--config", type=Path, help="mosaic-inset-mapper configuration (TOML)"
     )
     parser.add_argument(
@@ -483,6 +559,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.workers < 1:
         parser.error(f"--workers must be at least 1, got {args.workers}")
+    if args.find_bmps and args.all:
+        parser.error("--find-bmps takes a single sample, not --all")
     if not data_root.is_dir():
         parser.error(f"data root is not a directory: {data_root}")
 
@@ -499,11 +577,19 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(err))
 
     outcomes: Outcomes = defaultdict(list)
-    filesets = scan_filesets(data_root, sample_dir, allow_mixed_basenames)
-    groups = group_by_mosaic(filesets, data_root, outcomes)
+    exclusions = build_exclusions(data_root, args.exclude)
+    if args.find_bmps:
+        assert sample_dir is not None
+        entries = find_bmps(sample_dir, exclusions, data_root)
+        found = f"{len(entries)} .bmp images"
+    else:
+        filesets = scan_filesets(data_root, sample_dir, allow_mixed_basenames)
+        entries = entries_from_filesets(filesets, exclusions, data_root, outcomes)
+        found = f"{len(entries) + len(outcomes.get('no bmp', []))} maps"
+    groups = group_by_mosaic(entries, data_root, outcomes)
     spectraLogger.info(
-        "%d maps found, %d with a mosaic, under %d mosaics",
-        len(filesets),
+        "%s found, %d with a mosaic, under %d mosaics",
+        found,
         sum(len(e) for e in groups.values()),
         len(groups),
     )
