@@ -63,7 +63,7 @@ import json
 import logging
 import os
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -84,6 +84,21 @@ from spectra_inspector_server.model import EDAX_file_set
 from spectra_inspector_server.settings import ENV_FILE, ENV_PREFIX, Settings
 
 MOSAIC_GLOB = "C-* BSE Map.png"
+# outcome -> heading of its list in the final summary; outcomes not here
+# (matched, already done) are counted but not listed
+LISTED_OUTCOMES = {
+    "no mosaic": "Missing mosaics",
+    "not_found": "Could not match",
+    "review": "Needs review",
+    "no bmp": "No .bmp",
+    "unreadable mosaic": "Unreadable mosaic",
+    "unreadable bmp": "Unreadable .bmp",
+    "write failed": "Could not write registration",
+    "worker failed": "Worker failed",
+}
+
+Outcomes = defaultdict[str, list[str]]
+"""Outcome -> the maps (.spd paths relative to the data root) that had it."""
 SERVER_ENV_FILE = (
     Path(__file__).resolve().parent.parent
     / "packages"
@@ -180,18 +195,18 @@ def scan_filesets(
 
 
 def group_by_mosaic(
-    filesets: dict[str, EDAX_file_set], data_root: Path, counts: Counter[str]
+    filesets: dict[str, EDAX_file_set], data_root: Path, outcomes: Outcomes
 ) -> dict[Path, list[MapEntry]]:
     groups: dict[Path, list[MapEntry]] = defaultdict(list)
     for name in sorted(filesets):
         fileset = filesets[name]
         if fileset.bmp is None or not fileset.bmp.is_file():
             spectraLogger.warning("%s: no .bmp in %s", name, fileset.spd.parent)
-            counts["no bmp"] += 1
+            outcomes["no bmp"].append(_relative(fileset.spd, data_root))
             continue
         mosaic = find_mosaic(fileset.spd.parent, data_root)
         if mosaic is None:
-            counts["no mosaic"] += 1
+            outcomes["no mosaic"].append(_relative(fileset.spd, data_root))
             continue
         groups[mosaic].append(MapEntry(name, fileset, fileset.bmp))
     return dict(groups)
@@ -249,16 +264,18 @@ def process_mosaic(
     entries: list[MapEntry],
     config: LocateConfig,
     data_root: Path,
-) -> Counter[str]:
+) -> Outcomes:
     """Register every map of one mosaic and draw its overlay; failures are
-    logged and counted, never raised."""
-    counts: Counter[str] = Counter()
+    logged and recorded, never raised."""
+    outcomes: Outcomes = defaultdict(list)
     try:
         mosaic_image = load_gray(mosaic, config)
     except (OSError, ValueError):
         spectraLogger.warning("could not read mosaic %s", mosaic, exc_info=True)
-        counts["unreadable mosaic"] += len(entries)
-        return counts
+        outcomes["unreadable mosaic"].extend(
+            _relative(e.fileset.spd, data_root) for e in entries
+        )
+        return outcomes
 
     readable: list[tuple[MapEntry, np.ndarray]] = []
     for entry in entries:
@@ -266,7 +283,7 @@ def process_mosaic(
             readable.append((entry, load_gray(entry.bmp, config)))
         except (OSError, ValueError):
             spectraLogger.warning("could not read %s", entry.bmp, exc_info=True)
-            counts["unreadable bmp"] += 1
+            outcomes["unreadable bmp"].append(_relative(entry.fileset.spd, data_root))
 
     spectraLogger.info("%s: registering %d maps", mosaic, len(readable))
     results: list[Result] = []
@@ -282,7 +299,8 @@ def process_mosaic(
             result.scale,
             result.rotation_deg,
         )
-        counts[result.status] += 1
+        spd = _relative(entry.fileset.spd, data_root)
+        outcomes[result.status].append(spd)
         try:
             write_registration(
                 entry, subset, mosaic_image, mosaic, result, config, data_root
@@ -291,7 +309,7 @@ def process_mosaic(
             spectraLogger.warning(
                 "%s: could not write its registration", entry.name, exc_info=True
             )
-            counts["write failed"] += 1
+            outcomes["write failed"].append(spd)
         results.append(result)
         labels.append(entry.fileset.spd.stem)
 
@@ -304,7 +322,7 @@ def process_mosaic(
             spectraLogger.warning(
                 "could not write the overlay of %s", mosaic, exc_info=True
             )
-    return counts
+    return outcomes
 
 
 def _init_worker(log_level: int, cv2_threads: int) -> None:
@@ -315,7 +333,7 @@ def _init_worker(log_level: int, cv2_threads: int) -> None:
 
 def _process_in_worker(
     task: tuple[Path, list[MapEntry], LocateConfig, Path],
-) -> Counter[str]:
+) -> Outcomes:
     return process_mosaic(*task)
 
 
@@ -325,11 +343,11 @@ def run(
     data_root: Path,
     overwrite: bool,
     workers: int,
-) -> Counter[str]:
+) -> Outcomes:
     """Process each mosaic in ``groups``, over ``workers`` processes when more
     than one. A mosaic is one task, so a sample with one mosaic gains nothing
     from more workers. Each worker gets an even share of OpenCV's threads."""
-    counts: Counter[str] = Counter()
+    outcomes: Outcomes = defaultdict(list)
     tasks = []
     for mosaic in sorted(groups):
         entries = groups[mosaic]
@@ -337,16 +355,18 @@ def run(
             spectraLogger.info(
                 "%s: all %d maps already registered", mosaic, len(entries)
             )
-            counts["already done"] += len(entries)
+            outcomes["already done"].extend(
+                _relative(e.fileset.spd, data_root) for e in entries
+            )
         else:
             tasks.append((mosaic, entries, config, data_root))
     if not tasks:
-        return counts
+        return outcomes
 
     if workers == 1:
         for task in tasks:
-            counts.update(process_mosaic(*task))
-        return counts
+            _merge(outcomes, process_mosaic(*task))
+        return outcomes
 
     # largest first, so a big mosaic does not start last and hold up the end
     tasks.sort(key=lambda task: len(task[1]), reverse=True)
@@ -361,11 +381,29 @@ def run(
         for future in as_completed(futures):
             mosaic, entries = futures[future][:2]
             try:
-                counts.update(future.result())
+                _merge(outcomes, future.result())
             except Exception:  # noqa: BLE001
                 spectraLogger.warning("%s: worker failed", mosaic, exc_info=True)
-                counts["worker failed"] += len(entries)
-    return counts
+                outcomes["worker failed"].extend(
+                    _relative(e.fileset.spd, data_root) for e in entries
+                )
+    return outcomes
+
+
+def _merge(into: Outcomes, other: Outcomes) -> None:
+    for outcome, maps in other.items():
+        into[outcome].extend(maps)
+
+
+def print_misses(outcomes: Outcomes) -> None:
+    """Print, by outcome, every map that did not match cleanly."""
+    for outcome, heading in LISTED_OUTCOMES.items():
+        maps = outcomes.get(outcome)
+        if not maps:
+            continue
+        print(f"\n{heading} ({len(maps)}):")
+        for spd in sorted(maps):
+            print(f"  {spd}")
 
 
 def build_config(
@@ -460,9 +498,9 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as err:
             parser.error(str(err))
 
-    counts: Counter[str] = Counter()
+    outcomes: Outcomes = defaultdict(list)
     filesets = scan_filesets(data_root, sample_dir, allow_mixed_basenames)
-    groups = group_by_mosaic(filesets, data_root, counts)
+    groups = group_by_mosaic(filesets, data_root, outcomes)
     spectraLogger.info(
         "%d maps found, %d with a mosaic, under %d mosaics",
         len(filesets),
@@ -477,13 +515,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  {entry.name}: {_relative(entry.bmp, data_root)}")
         return 0
 
-    counts.update(run(groups, config, data_root, args.overwrite, args.workers))
+    _merge(outcomes, run(groups, config, data_root, args.overwrite, args.workers))
 
-    summary = ", ".join(f"{n} {what}" for what, n in sorted(counts.items()))
+    summary = ", ".join(
+        f"{len(maps)} {what}" for what, maps in sorted(outcomes.items())
+    )
     spectraLogger.info("done: %s", summary or "nothing to do")
-    unreadable = counts["unreadable mosaic"] + counts["unreadable bmp"]
-    failed = counts["write failed"] + counts["worker failed"]
-    return 1 if unreadable or failed else 0
+    print_misses(outcomes)
+    failures = ("unreadable mosaic", "unreadable bmp", "write failed", "worker failed")
+    return 1 if any(outcomes.get(f) for f in failures) else 0
 
 
 if __name__ == "__main__":
