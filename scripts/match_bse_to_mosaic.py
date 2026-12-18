@@ -741,7 +741,7 @@ def _add_map_panels(slide: Slide, overlay: Loaded, check: Loaded, bmp: Loaded) -
     bmp_box = (left, top + scale * check_h + ROW_GAP, scale * bmp_w, scale * bmp_h)
     for caption, image, box in (
         ("registration check (contrast stretched)", check, check_box),
-        (".bmp as acquired", bmp, bmp_box),
+        ("raw input image", bmp, bmp_box),
     ):
         _place(slide, image, box)
         _side_caption(slide, caption, box)
