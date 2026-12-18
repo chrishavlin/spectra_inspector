@@ -2,6 +2,7 @@
 # requires-python = ">=3.12"
 # dependencies = [
 #   "mosaic-inset-mapper",
+#   "python-pptx>=1.0.2",
 #   "spectra_inspector_server",
 # ]
 #
@@ -48,6 +49,18 @@ have a registration and its overlay exists; otherwise all of its maps are
 registered again, so that the overlay shows them all. ``--overwrite`` redoes
 everything.
 
+``--report PATH`` writes, after the run, a PowerPoint deck of the current
+state of every mosaic in scope, whether registered now or skipped as already
+done: a summary slide, then for each mosaic a slide of the mosaic beside its
+overlay, followed by a slide per map of its check image beside its plain
+``.bmp`` (the check image's contrast is stretched). It reads only the files
+in the data tree, so a second run with ``--report`` and nothing left to do
+just writes the report. A PATH ending in ``.pptx`` gets one deck; any other
+PATH is a directory that gets ``<sample>_registration_report.pptx`` for a
+sample, or with ``--all`` one ``<mosaic stem>_registration_report.pptx`` per
+mosaic. Mosaics and overlays are shrunk to ``--report-max-px`` on their long
+edge and every image is stored as JPEG, to keep the deck small.
+
 ``--workers N`` processes N mosaics at once, each in its own process holding
 its mosaic in memory. A mosaic and all of its maps are one task, so this
 speeds up ``--all`` but not a sample with a single mosaic.
@@ -59,6 +72,7 @@ the mapper and this checkout's server package from the header above::
     uv run scripts/match_bse_to_mosaic.py --all
     uv run scripts/match_bse_to_mosaic.py C-36 --dry-run
     uv run scripts/match_bse_to_mosaic.py C-2 --find-bmps
+    uv run scripts/match_bse_to_mosaic.py C-36 --report ~/reports/
     uv run scripts/match_bse_to_mosaic.py --all \\
         --exclude "test of server data" --exclude "for chris student data"
 
@@ -73,11 +87,13 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime
+import io
 import json
 import logging
 import os
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,6 +108,13 @@ from mosaic_inset_mapper import (
     load_gray,
     locate_many,
 )
+from pptx import Presentation
+from pptx.dml.color import RGBColor
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.presentation import Presentation as PresentationType
+from pptx.slide import Slide
+from pptx.util import Emu, Inches, Pt
 from spectra_inspector_server._database.scan_exclude import (
     ScanExclusions,
     load_scan_exclusions,
@@ -469,6 +492,326 @@ def print_misses(outcomes: Outcomes) -> None:
             print(f"  {path}")
 
 
+REPORT_SUFFIX = "_registration_report.pptx"
+# outcomes of maps that never reach a mosaic, so have no slide of their own
+OFF_DECK_OUTCOMES = ("no mosaic", "no bmp")
+SLIDE_W, SLIDE_H = Inches(13.333), Inches(7.5)
+MARGIN = Inches(0.3)
+TITLE_H = Inches(1.0)
+CAPTION_H = Inches(0.35)
+GAP = Inches(0.2)
+JPEG_QUALITY = 88
+STATUS_RGB = {
+    "matched": RGBColor(0x1A, 0x7F, 0x37),
+    "review": RGBColor(0xC2, 0x6A, 0x00),
+    "not_found": RGBColor(0xC0, 0x1C, 0x28),
+}
+NEUTRAL_RGB = RGBColor(0x55, 0x55, 0x55)
+
+
+@dataclass(frozen=True)
+class Deck:
+    path: Path
+    scope: str
+    groups: dict[Path, list[MapEntry]]
+    off_deck: bool
+    """Whether the summary lists the run's maps with no mosaic or no .bmp,
+    which belong to no mosaic and so to no particular deck."""
+
+
+@dataclass(frozen=True)
+class Panel:
+    """One image of a slide's row: a file, shrunk to ``max_px`` if given, or,
+    when ``path`` is ``None`` or unreadable, a box saying ``missing``."""
+
+    caption: str
+    path: Path | None
+    max_px: int | None = None
+    missing: str = "missing"
+
+
+def plan_reports(
+    dest: Path, groups: dict[Path, list[MapEntry]], sample_dir: Path | None
+) -> list[Deck]:
+    """The decks to write for ``dest``: one if it names a ``.pptx`` or a
+    sample was given, else one per mosaic, named after it."""
+    scope = sample_dir.name if sample_dir else "all samples"
+    if dest.suffix.lower() == ".pptx":
+        return [Deck(dest, scope, groups, off_deck=True)]
+    if sample_dir is not None:
+        return [Deck(dest / f"{sample_dir.name}{REPORT_SUFFIX}", scope, groups, True)]
+    stems = Counter(m.stem for m in groups)
+    decks = []
+    for mosaic in sorted(groups):
+        name = mosaic.stem
+        if stems[name] > 1:
+            name = f"{mosaic.parent.name} {name}"
+        decks.append(
+            Deck(
+                dest / f"{name}{REPORT_SUFFIX}",
+                mosaic.stem,
+                {mosaic: groups[mosaic]},
+                False,
+            )
+        )
+    return decks
+
+
+def _read_image(path: Path) -> np.ndarray:
+    image = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+    if image is None:
+        msg = f"could not decode {path}"
+        raise ValueError(msg)
+    return image
+
+
+def _jpeg(image: np.ndarray, max_px: int | None) -> bytes:
+    height, width = image.shape[:2]
+    if max_px and max(height, width) > max_px:
+        factor = max_px / max(height, width)
+        size = (max(1, round(width * factor)), max(1, round(height * factor)))
+        image = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+    ok, encoded = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+    if not ok:
+        msg = "could not encode a JPEG"
+        raise ValueError(msg)
+    return encoded.tobytes()
+
+
+def _add_text(
+    slide: Slide,
+    box: tuple[int, int, int, int],
+    lines: list[str],
+    size: int,
+    color: RGBColor = NEUTRAL_RGB,
+    bold: bool = False,
+    center: bool = False,
+) -> None:
+    frame = slide.shapes.add_textbox(*(Emu(v) for v in box)).text_frame
+    frame.word_wrap = True
+    for i, line in enumerate(lines):
+        paragraph = frame.paragraphs[0] if i == 0 else frame.add_paragraph()
+        paragraph.text = line
+        if center:
+            paragraph.alignment = PP_ALIGN.CENTER
+        font = paragraph.font
+        font.size, font.bold, font.color.rgb = Pt(size), bold, color
+
+
+def _new_slide(
+    deck: PresentationType,
+    title: str,
+    subtitle: str,
+    color: RGBColor = NEUTRAL_RGB,
+    notes: list[str] | None = None,
+) -> Slide:
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    width = SLIDE_W - 2 * MARGIN
+    _add_text(
+        slide, (MARGIN, MARGIN // 2, width, Inches(0.5)), [title], 24, color, True
+    )
+    _add_text(
+        slide, (MARGIN, MARGIN // 2 + Inches(0.5), width, Inches(0.4)), [subtitle], 13
+    )
+    if notes:
+        slide.notes_slide.notes_text_frame.text = "\n".join(notes)
+    return slide
+
+
+def _add_row(slide: Slide, panels: list[Panel]) -> None:
+    """Lay ``panels`` out side by side at one height, as large as the slide
+    allows, centred, each captioned below."""
+    loaded: list[tuple[Panel, bytes | None, float]] = []
+    for panel in panels:
+        data, aspect = None, 1.0
+        if panel.path is not None:
+            try:
+                image = _read_image(panel.path)
+                data = _jpeg(image, panel.max_px)
+                aspect = image.shape[1] / image.shape[0]
+            except (OSError, ValueError):
+                spectraLogger.warning(
+                    "report: could not read %s", panel.path, exc_info=True
+                )
+                panel = dataclasses.replace(panel, missing="could not read")
+        loaded.append((panel, data, aspect))
+
+    top = MARGIN + TITLE_H
+    room_h = SLIDE_H - top - MARGIN - CAPTION_H
+    room_w = SLIDE_W - 2 * MARGIN - GAP * (len(loaded) - 1)
+    height = min(room_h, room_w / sum(a for _p, _d, a in loaded))
+    used_w = height * sum(a for _p, _d, a in loaded) + GAP * (len(loaded) - 1)
+    left = (SLIDE_W - used_w) / 2
+    top += (room_h - height) / 2
+    for panel, data, aspect in loaded:
+        width = height * aspect
+        box = (round(left), round(top), round(width), round(height))
+        if data is None:
+            shape = slide.shapes.add_shape(MSO_SHAPE.RECTANGLE, *(Emu(v) for v in box))
+            shape.fill.background()
+            shape.line.color.rgb = NEUTRAL_RGB
+            shape.text_frame.text = panel.missing
+            shape.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+            shape.text_frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+            shape.text_frame.paragraphs[0].font.color.rgb = NEUTRAL_RGB
+        else:
+            slide.shapes.add_picture(io.BytesIO(data), *(Emu(v) for v in box))
+        caption_box = (round(left), round(top + height), round(width), round(CAPTION_H))
+        _add_text(slide, caption_box, [panel.caption], 12, center=True)
+        left += width + GAP
+
+
+def _load_registration(entry: MapEntry) -> dict | None:
+    try:
+        return json.loads(entry.json_path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _describe(registration: dict | None) -> tuple[str, str]:
+    """The status and a line of its scale, rotation and scores."""
+    if registration is None:
+        return "no registration", "no registration JSON was written"
+    status = registration.get("status", "unknown")
+    if registration.get("scale") is None:
+        return status, "no accepted location"
+    parts = [
+        f"scale {registration['scale']:.4g}",
+        f"rotation {registration['rotation_deg']:.2f}°",
+        *(f"{k} {v:.3g}" for k, v in (registration.get("scores") or {}).items()),
+    ]
+    return status, "   ".join(parts)
+
+
+def write_report(
+    deck_plan: Deck, outcomes: Outcomes, data_root: Path, max_px: int
+) -> None:
+    """Write one deck: a summary, then per mosaic its slide and its maps'."""
+    deck = Presentation()
+    deck.slide_width, deck.slide_height = SLIDE_W, SLIDE_H
+    registrations = {
+        entry: _load_registration(entry)
+        for entries in deck_plan.groups.values()
+        for entry in entries
+    }
+
+    summary_lines, notes = [], []
+    totals: Counter[str] = Counter()
+    for mosaic in sorted(deck_plan.groups):
+        entries = deck_plan.groups[mosaic]
+        counts = Counter(_describe(registrations[e])[0] for e in entries)
+        totals.update(counts)
+        tally = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
+        summary_lines.append(
+            f"{_relative(mosaic, data_root)}: {len(entries)} maps ({tally})"
+        )
+        for entry in entries:
+            status = _describe(registrations[entry])[0]
+            if status != "matched":
+                notes.append(f"{status}: {_relative(entry.anchor, data_root)}")
+    if deck_plan.off_deck:
+        for outcome in OFF_DECK_OUTCOMES:
+            maps = sorted(outcomes.get(outcome, []))
+            if maps:
+                summary_lines.append(
+                    f"{LISTED_OUTCOMES[outcome]}, not in this report: {len(maps)}"
+                )
+                notes.extend(f"{outcome}: {m}" for m in maps)
+    total = ", ".join(f"{n} {s}" for s, n in sorted(totals.items())) or "no maps"
+    slide = _new_slide(
+        deck,
+        f"BSE registration report: {deck_plan.scope}",
+        f"{data_root}   ·   {datetime.date.today().isoformat()}   ·   {total}",
+        notes=notes,
+    )
+    body = (
+        MARGIN,
+        MARGIN + TITLE_H,
+        SLIDE_W - 2 * MARGIN,
+        SLIDE_H - TITLE_H - 2 * MARGIN,
+    )
+    _add_text(slide, body, summary_lines, 14)
+
+    for mosaic in sorted(deck_plan.groups):
+        entries = sorted(deck_plan.groups[mosaic], key=lambda e: e.anchor.stem)
+        counts = Counter(_describe(registrations[e])[0] for e in entries)
+        tally = ", ".join(f"{n} {s}" for s, n in sorted(counts.items()))
+        slide = _new_slide(
+            deck,
+            mosaic.stem,
+            f"{_relative(mosaic, data_root)}   ·   {len(entries)} maps: {tally}",
+            notes=[
+                _relative(mosaic, data_root),
+                _relative(overlay_path(mosaic), data_root),
+            ],
+        )
+        overlay = overlay_path(mosaic)
+        _add_row(
+            slide,
+            [
+                Panel("mosaic", mosaic, max_px),
+                Panel(
+                    "overlay",
+                    overlay if overlay.is_file() else None,
+                    max_px,
+                    "no overlay",
+                ),
+            ],
+        )
+        for entry in entries:
+            status, details = _describe(registrations[entry])
+            check = entry.check_path if entry.check_path.is_file() else None
+            slide = _new_slide(
+                deck,
+                f"{entry.anchor.stem}  [{status}]",
+                details,
+                STATUS_RGB.get(status, NEUTRAL_RGB),
+                notes=[
+                    _relative(entry.bmp, data_root),
+                    _relative(entry.json_path, data_root),
+                    _relative(entry.check_path, data_root),
+                ],
+            )
+            _add_row(
+                slide,
+                [
+                    Panel(
+                        "registration check (contrast stretched)",
+                        check,
+                        missing="no candidate location"
+                        if registrations[entry]
+                        else "no check image",
+                    ),
+                    Panel(".bmp as acquired", entry.bmp),
+                ],
+            )
+
+    deck_plan.path.parent.mkdir(parents=True, exist_ok=True)
+    deck.save(deck_plan.path)
+    spectraLogger.info("report: wrote %s", deck_plan.path)
+
+
+def write_reports(
+    dest: Path,
+    groups: dict[Path, list[MapEntry]],
+    sample_dir: Path | None,
+    outcomes: Outcomes,
+    data_root: Path,
+    max_px: int,
+) -> bool:
+    """Write every deck for ``dest``; ``False`` if any could not be written."""
+    ok = True
+    for deck_plan in plan_reports(dest, groups, sample_dir):
+        try:
+            write_report(deck_plan, outcomes, data_root, max_px)
+        except (OSError, ValueError):
+            spectraLogger.warning(
+                "report: could not write %s", deck_plan.path, exc_info=True
+            )
+            ok = False
+    return ok
+
+
 def build_config(
     config_file: Path | None, scale_range: list[float] | None
 ) -> LocateConfig:
@@ -542,6 +885,21 @@ def main(argv: list[str] | None = None) -> int:
         metavar="N",
         help="mosaics to process at once (default: 1)",
     )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        metavar="PATH",
+        help=f"write a PowerPoint report: a .pptx file, or a directory for "
+        f"<sample>{REPORT_SUFFIX} (one per mosaic with --all)",
+    )
+    parser.add_argument(
+        "--report-max-px",
+        type=int,
+        default=2000,
+        metavar="N",
+        help="long edge, in pixels, of the report's mosaics and overlays "
+        "(default: 2000)",
+    )
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
@@ -561,6 +919,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--workers must be at least 1, got {args.workers}")
     if args.find_bmps and args.all:
         parser.error("--find-bmps takes a single sample, not --all")
+    if args.report and args.dry_run:
+        parser.error("--report needs a run, not --dry-run")
+    if args.report_max_px < 1:
+        parser.error(f"--report-max-px must be at least 1, got {args.report_max_px}")
     if not data_root.is_dir():
         parser.error(f"data root is not a directory: {data_root}")
 
@@ -608,8 +970,18 @@ def main(argv: list[str] | None = None) -> int:
     )
     spectraLogger.info("done: %s", summary or "nothing to do")
     print_misses(outcomes)
+    report_ok = True
+    if args.report:
+        report_ok = write_reports(
+            args.report.expanduser(),
+            groups,
+            sample_dir,
+            outcomes,
+            data_root,
+            args.report_max_px,
+        )
     failures = ("unreadable mosaic", "unreadable bmp", "write failed", "worker failed")
-    return 1 if any(outcomes.get(f) for f in failures) else 0
+    return 1 if any(outcomes.get(f) for f in failures) or not report_ok else 0
 
 
 if __name__ == "__main__":
