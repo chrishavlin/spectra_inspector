@@ -411,7 +411,10 @@ layout = html.Div(
                 html.B("Channel details"),
                 (
                     " its colour, energy range and stretch (the percentiles of the "
-                    "map shown as black and as full colour). Click "
+                    "map shown as black and as full colour). Picking an element "
+                    "resets its stretch to 0-100, except Al, which starts at 0-99: "
+                    "slide preparation can dope a sample with Al, leaving a few "
+                    "very bright pixels that would darken the rest. Click "
                 ),
                 html.B("Apply"),
                 " to blend.",

@@ -31,6 +31,9 @@ CHANNEL_COLORS: dict[str, str] = {
 }
 DEFAULT_CHANNEL_COLORS: tuple[str, ...] = ("red", "green", "blue")
 DEFAULT_STRETCH: tuple[float, float] = (0.0, 100.0)
+# slide preparation can dope a sample with Al, leaving very high counts in a
+# few pixels that would otherwise darken the rest of the map
+ELEMENT_STRETCH: dict[str, tuple[float, float]] = {"Al": (0.0, 99.0)}
 
 _PRIMARIES = ("red", "green", "blue")
 
@@ -54,6 +57,13 @@ def text_color_for(color: str) -> str:
     r, g, b = color_rgb(color)
     luminance = 0.299 * r + 0.587 * g + 0.114 * b
     return "#000000" if luminance > 0.6 else "#ffffff"
+
+
+def default_stretch(element: str | None) -> tuple[float, float]:
+    """The percentile stretch a channel showing ``element`` starts on."""
+    if element is None:
+        return DEFAULT_STRETCH
+    return ELEMENT_STRETCH.get(element, DEFAULT_STRETCH)
 
 
 @dataclass(frozen=True)
@@ -99,9 +109,15 @@ class compositeChannel:
 def normalize_channel(
     im: npt.NDArray, stretch: tuple[float, float] = DEFAULT_STRETCH
 ) -> npt.NDArray[np.floating]:
-    """Map a channel's intensities onto [0, 1] between two percentiles."""
+    """Map a channel's intensities onto [0, 1] between two percentiles.
+
+    When both percentiles land on one value, as in a sparse map, the map's
+    maximum is the upper bound instead; a flat map is black.
+    """
     data = np.asarray(im, dtype=np.float64)
     lo, hi = np.percentile(data, sorted(stretch))
+    if hi <= lo:
+        hi = data.max()
     if hi <= lo:
         return np.zeros(data.shape, dtype=np.float64)
     return np.clip((data - lo) / (hi - lo), 0.0, 1.0)
