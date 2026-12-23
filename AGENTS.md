@@ -57,7 +57,7 @@ uv run --group test pytest src/spectra_inspector_server/tests/test_calibration.p
 cd packages/spectra_inspector_server && uv sync --group typing && uv run mypy src/*
 
 # lint/format — pre-commit (ruff check+format, prettier, etc.), run from repo root
-uv run pre-commit run --all-files
+uv run --project packages/spectra_inspector pre-commit run --all-files
 
 # lockfiles must stay in sync (CI check)
 uv lock --check
@@ -79,6 +79,14 @@ test that needs a setting must `monkeypatch.setenv` it.
 The server's `Info` response model spells its field
 `spectra_inspector_data_root`; that is the wire format and is deliberately
 decoupled from `Settings.data_root`.
+
+### Agent queue
+
+`.agent-queue/` configures unattended runs of
+[agent-queue](https://github.com/chrishavlin/agent-queue) on GitHub issues.
+`TEST_CMD` in its `config.sh` repeats the CI checks, so change it together with
+the workflows. Rules that only apply to those runs go in its `rules.md`, not
+here.
 
 ## Package-level guidance
 
