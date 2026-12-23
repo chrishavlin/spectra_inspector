@@ -375,6 +375,25 @@ class raveledImage(BaseModel):
     shape: tuple[int, int]
 
 
+class sampleImage(BaseModel):
+    # relative to the data root, "/"-separated: what /sample-image takes
+    path: str
+    name: str
+    # the source file's full size in pixels, not that of a rendering of it
+    width: int
+    height: int
+
+
+class sampleImages(BaseModel):
+    sample_id: str
+    images: list[sampleImage]
+
+
+class renderedImage(BaseModel):
+    content: bytes
+    media_type: str
+
+
 __all__ = [
     "EDS",
     "SEM",
@@ -398,6 +417,9 @@ __all__ = [
     "directoryEntry",
     "directoryListing",
     "raveledImage",
+    "renderedImage",
+    "sampleImage",
+    "sampleImages",
     "sampleMetadata",
     "sampleMetadataCSVrecord",
 ]

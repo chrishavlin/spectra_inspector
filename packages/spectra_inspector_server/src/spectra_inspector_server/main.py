@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import uuid4
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 
+from spectra_inspector_server._database.sample_images import find_sample_images
 from spectra_inspector_server._file_browser import (
     PathOutsideRootError,
     list_directory,
@@ -36,8 +37,12 @@ from spectra_inspector_server.model import (
     Spectrum1dDict,
     directoryListing,
     raveledImage,
+    renderedImage,
+    sampleImage,
+    sampleImages,
     sampleMetadata,
 )
+from spectra_inspector_server.processor._images import image_size
 from spectra_inspector_server.processor._polygon import MIN_VERTICES, Vertex
 from spectra_inspector_server.processor.operations import (
     IndexRangeError,
@@ -658,3 +663,59 @@ async def image_data_summed(
 
     assert isinstance(result, raveledImage)
     return result
+
+
+def _sample_image_files(ph: EDAXPathHandler, sample_id: str) -> dict[str, Path]:
+    """The images of a sample by the path that names each on the wire, or a
+    404 for a sample the database does not have."""
+    files = find_sample_images(ph.database, sample_id)
+    if files is None:
+        msg = f"{sample_id} is not a known sample"
+        raise HTTPException(404, detail=msg)
+    return {path.relative_to(ph.data_root).as_posix(): path for path in files}
+
+
+@app.get("/sample-images")
+async def sample_images(sample_id: str, ph: SyncedPathHandler) -> sampleImages:
+    """The images of a sample, named as ``sample_metadata.map_samples`` names
+    it (see ``_database/sample_images.py``)."""
+    images: list[sampleImage] = []
+    for wire_path, path in _sample_image_files(ph, sample_id).items():
+        size = image_size(path)
+        if size is not None:
+            images.append(
+                sampleImage(
+                    path=wire_path, name=path.name, width=size[0], height=size[1]
+                )
+            )
+    return sampleImages(sample_id=sample_id, images=images)
+
+
+@app.get("/sample-image", response_class=Response)
+async def sample_image(
+    sample_id: str,
+    path: str,
+    request: Request,
+    ph: SyncedPathHandler,
+    max_size: Annotated[int, Query(ge=64, le=4096)] = 2048,
+) -> Response:
+    """One of a sample's images, shrunk to fit ``max_size`` pixels. ``path``
+    is only looked up among the images ``/sample-images`` lists, so it cannot
+    name any other file."""
+    source = _sample_image_files(ph, sample_id).get(path)
+    if source is None:
+        msg = f"{path} is not an image of {sample_id}"
+        raise HTTPException(404, detail=msg)
+
+    item = queueOpsItem(
+        ops_func="get_sample_image",
+        ops_id=uuid4().hex,
+        ops_kwargs={"path": str(source), "max_size": max_size},
+    )
+    await submit_op(request.app.state.q, item)
+    result = await await_op_result(item)
+
+    if not isinstance(result, renderedImage):
+        msg = f"could not read the image {path}"
+        raise HTTPException(500, detail=msg)
+    return Response(content=result.content, media_type=result.media_type)

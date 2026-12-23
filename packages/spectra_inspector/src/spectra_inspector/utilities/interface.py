@@ -1,3 +1,4 @@
+import base64
 import functools
 import json
 import threading
@@ -378,3 +379,25 @@ class SpectraInspectorServerInterface:
         r = self._get(uri, params=payload)
         _raise_for_status(r)
         return model.raveledImage(**r.json())
+
+    def get_sample_images(
+        self, sample_id: str, directory_sync: dict | None = None
+    ) -> model.sampleImages:
+        """The images of a sample, keyed by sample rather than by dataset."""
+        payload: dict = {"sample_id": sample_id}
+        payload.update(directory_sync or {})
+        r = self._get(self._get_endpoint("sample-images"), params=payload)
+        _raise_for_status(r)
+        return model.sampleImages(**r.json())
+
+    def get_sample_image(
+        self, sample_id: str, path: str, directory_sync: dict | None = None
+    ) -> str:
+        """One of the images ``get_sample_images`` lists, shrunk by the server,
+        as a data URI."""
+        payload: dict = {"sample_id": sample_id, "path": path}
+        payload.update(directory_sync or {})
+        r = self._get(self._get_endpoint("sample-image"), params=payload)
+        _raise_for_status(r)
+        encoded = base64.b64encode(r.content).decode("ascii")
+        return f"data:{r.headers['Content-Type']};base64,{encoded}"

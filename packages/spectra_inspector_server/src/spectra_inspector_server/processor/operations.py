@@ -14,6 +14,7 @@ as if there were no store.
 """
 
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -28,7 +29,9 @@ from spectra_inspector_server.model import (
     MetadataModel,
     Spectrum1d,
     raveledImage,
+    renderedImage,
 )
+from spectra_inspector_server.processor._images import render_image
 from spectra_inspector_server.processor._polygon import Vertex, polygon_mask
 from spectra_inspector_server.processor._reductions import (
     accumulator_dtype,
@@ -258,6 +261,11 @@ class OperationEDAXStateHandler:
             (index0, index1, energy channel).
         """
         return self._load(sample_name).axes.copy()
+
+    def get_sample_image(self, path: str, max_size: int) -> renderedImage | None:
+        """``path`` must already have been checked to be one of a sample's
+        images."""
+        return render_image(Path(path), max_size)
 
     def get_single_image(
         self,
