@@ -24,6 +24,8 @@ def sample_metadata_for_store(meta: sampleMetadata | None) -> dict[str, Any] | N
 class UserStore:
     selected_dataset: str = "none"
     metadata_json: str = ""
+    # the data selection page's active sample, which needs no active dataset
+    selected_sample: str | None = None
     # a `sampleMetadata` payload, kept as a dict because the store is JSON;
     # see `sample_metadata_for_store`.
     sample_metadata: dict[str, Any] | None = None

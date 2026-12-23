@@ -18,9 +18,11 @@ DATA_SELECTION_MARKERS = [
         target=(1400, 1807),
         badge=(1400, 2260),
         description=(
-            "Every dataset is a row of the table, with what the sample sheet "
-            "says about its sample. Click a row to select it; the "
-            "button at the top of the page then opens it in the inspector."
+            "Every sample is a row of the table, with what the sample sheet "
+            "says about it. Click a row to list its maps below, then click a "
+            "map to select it; the button at the top of the page then opens it "
+            "in the inspector. The Datasets view lists every dataset in one "
+            "table instead."
         ),
     ),
     screenshotMarker(
@@ -35,7 +37,7 @@ DATA_SELECTION_MARKERS = [
             html.B("Has location"),
             (
                 ", or use the filter in a column's header (a range of elevations, "
-                "for instance). The count under the table says how many datasets "
+                "for instance). The count under the table says how many rows "
                 "are left."
             ),
         ],
@@ -80,10 +82,10 @@ DATA_SELECTION_MARKERS = [
         badge=(960, 690),
         description=(
             "Each sample is a point on the map, at the location the rock was "
-            "collected, with the active dataset's sample ringed. Samples the "
-            "table has filtered out are dimmed. Click a point, or drag a box "
-            "or lasso from the map's toolbar, to show only those samples in "
-            "the table."
+            "collected, with the active sample ringed. Samples the "
+            "table has filtered out are dimmed. Click a point to make its "
+            "sample active, or drag a box or lasso from the map's toolbar; "
+            "either way the table shows only those samples."
         ),
     ),
     screenshotMarker(

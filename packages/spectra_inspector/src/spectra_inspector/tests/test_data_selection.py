@@ -11,6 +11,13 @@ from dash._callback_context import context_value
 from dash._utils import AttributeDict
 
 from spectra_inspector.components.dataset_selector import list_store_data
+from spectra_inspector.components.dataset_table import (
+    NO_SAMPLE,
+    listing_sample_ids,
+    sample_map_list,
+    sample_rows,
+    sample_state,
+)
 from spectra_inspector.settings import ENV_PREFIX
 from spectra_inspector.utilities.model import (
     AvailableDatasets,
@@ -217,14 +224,14 @@ def test_table_count(page):
 
 def test_hydrate_selection(page):
     store = {"selected_dataset": "C-29 Map 1"}
-    options, value = page.hydrate_selection({}, LISTING, store)
+    options, value, _ = page.hydrate_selection({}, LISTING, store)
     assert value == "C-29 Map 1"
     assert [o["value"] for o in options] == ["none", *AVAILABLE.available_files]
 
 
 def test_hydrate_selection_in_spectrum_mode_sends_the_spectrum_list(page):
     store = {"selected_dataset": "S-1", "spectrum_only": True}
-    options, value = page.hydrate_selection({}, LISTING, store)
+    options, value, _ = page.hydrate_selection({}, LISTING, store)
     assert value == "S-1"
     assert [o["value"] for o in options] == ["none", "C-12", "S-1"]
 
@@ -234,7 +241,7 @@ def test_hydrate_selection_in_spectrum_mode_sends_the_spectrum_list(page):
     [None, {}, {"selected_dataset": "none"}, {"selected_dataset": "not listed"}],
 )
 def test_hydrate_selection_without_a_listed_selection(page, store):
-    assert page.hydrate_selection({}, LISTING, store) == (no_update, no_update)
+    assert page.hydrate_selection({}, LISTING, store) == (no_update,) * 3
 
 
 def _mock_interface(mocker, page, **attrs):
@@ -274,12 +281,12 @@ def test_refresh_listing_without_a_click(page, mocker):
 def test_update_selected_dataset_clears_the_selection(page, mocker):
     sisi = _mock_interface(mocker, page)
     active, metadata, footer, store = page.update_selected_dataset(
-        None, {}, LISTING, False
+        None, None, {}, LISTING, False
     )
 
     sisi.get_combined_image_metadata.assert_not_called()
     assert "No dataset" in active[0].children
-    assert "Select a dataset" in metadata.children
+    assert "Select a sample or a dataset" in metadata.children
     assert footer == []
     assert store["selected_dataset"] is None
     assert store["sample_metadata"] == LISTING["sample_metadata"]
@@ -292,6 +299,7 @@ def test_map_click_on_a_sample_with_one_dataset_selects_it(page):
         ["C-12"],
         "C-12",
         {"sample": "C-12", "at": "C-12", "n": 1},
+        sample_state("C-12"),
     )
 
 
@@ -302,6 +310,7 @@ def test_map_click_on_a_sample_with_several_datasets_only_filters(page):
         ["C-29"],
         no_update,
         {"sample": "C-29", "at": None, "n": 1},
+        sample_state("C-29"),
     )
 
 
@@ -334,14 +343,19 @@ def test_map_click_on_stacked_samples_filters_to_all_of_them(page):
     # one dataset each, but which was meant is not known: nothing is selected
     assert page.filter_table_from_map(
         None, click, 0, list_store_data(stacked), [], False, "C-12"
-    ) == (["C-13", "C-12"], no_update, {"sample": "C-13", "at": "C-12", "n": 1})
+    ) == (
+        ["C-13", "C-12"],
+        no_update,
+        {"sample": "C-13", "at": "C-12", "n": 1},
+        sample_state(choices=["C-13", "C-12"]),
+    )
 
 
 def test_map_click_on_an_unknown_point_is_ignored(page):
     _trigger((page._MAP_ID, "clickData"))
     click = {"points": [{"curveNumber": 1, "customdata": ["x", "0"]}]}
     assert page.filter_table_from_map(None, click, 0, LISTING, [], False, None) == (
-        (no_update,) * 3
+        (no_update,) * 4
     )
 
 
@@ -349,41 +363,45 @@ def test_map_click_counts_up_the_focus(page):
     _trigger((page._MAP_ID, "clickData"))
     click = {"points": [{"curveNumber": 1, "customdata": ["x", "C-12"]}]}
     args = (None, click, 0, LISTING, ["C-12"], False, "C-12")
+    state = sample_state("C-12")
     # the same sample again: nothing to filter or select, but gone to anew
-    assert page.filter_table_from_map(*args, {"sample": "C-12", "n": 4}) == (
+    assert page.filter_table_from_map(*args, {"sample": "C-12", "n": 4}, state) == (
         no_update,
         no_update,
         {"sample": "C-12", "at": "C-12", "n": 5},
+        no_update,
     )
 
 
 def test_a_dataset_selected_off_the_map_moves_the_map(page):
     # a row of the table: the map goes to its sample, as for a click on it
-    focus = page.focus_map_on_selection("C-29 Map 1", LISTING, {"extent": True, "n": 2})
+    focus = page.focus_map_on_selection(
+        "C-29 Map 1", None, LISTING, {"extent": True, "n": 2}
+    )
     assert focus == {"sample": "C-29", "at": "C-29 Map 1", "n": 3}
-    assert page.focus_map_on_selection("C-12", LISTING, None) == {
+    assert page.focus_map_on_selection("C-12", None, LISTING, None) == {
         "sample": "C-12",
         "at": "C-12",
         "n": 1,
     }
     # the selection a click on the map made: the click has moved the map
-    assert page.focus_map_on_selection("C-29 Map 1", LISTING, focus) is no_update
+    assert page.focus_map_on_selection("C-29 Map 1", None, LISTING, focus) is no_update
     # no sample to go to
-    assert page.focus_map_on_selection("S-1", LISTING, focus) is no_update
+    assert page.focus_map_on_selection("S-1", None, LISTING, focus) is no_update
 
 
 @pytest.mark.parametrize("selected", [None, "none"])
 def test_deselecting_keeps_the_focus(page, selected):
     focus = {"sample": "C-29", "at": "C-29 Map 1", "n": 3}
     # only the dataset is forgotten, so that selecting it again moves the map
-    assert page.focus_map_on_selection(selected, LISTING, focus) == {
+    assert page.focus_map_on_selection(selected, None, LISTING, focus) == {
         "sample": "C-29",
         "at": None,
         "n": 3,
     }
-    assert page.focus_map_on_selection(selected, LISTING, None) is no_update
+    assert page.focus_map_on_selection(selected, None, LISTING, None) is no_update
     assert (
-        page.focus_map_on_selection(selected, LISTING, {"sample": "C-29", "n": 3})
+        page.focus_map_on_selection(selected, None, LISTING, {"sample": "C-29", "n": 3})
         is no_update
     )
 
@@ -411,12 +429,14 @@ def test_map_box_selection_filters_and_emptying_it_lifts_the_filter(page):
         ["C-29", "C-12"],
         no_update,
         no_update,
+        no_update,
     )
     assert page.filter_table_from_map(selected, *args, ["C-29", "C-12"], False, None)[
         0
     ] is (no_update)
     assert page.filter_table_from_map(None, *args, ["C-29"], False, None) == (
         [],
+        no_update,
         no_update,
         no_update,
     )
@@ -430,13 +450,13 @@ def test_map_box_selection_clears_a_selection_outside_it(page, current, expected
     _trigger((page._MAP_ID, "selectedData"))
     selected = {"points": [{"curveNumber": 1, "customdata": ["x", "C-29"]}]}
     result = page.filter_table_from_map(selected, None, 0, LISTING, [], False, current)
-    assert result == (["C-29"], expected, no_update)
+    assert result == (["C-29"], expected, no_update, no_update)
 
 
 def test_emptying_the_map_selection_keeps_the_active_dataset(page):
     _trigger((page._MAP_ID, "selectedData"))
     result = page.filter_table_from_map(None, None, 0, LISTING, ["C-29"], False, "C-12")
-    assert result == ([], no_update, no_update)
+    assert result == ([], no_update, no_update, no_update)
 
 
 def test_clear_button_lifts_the_map_filter_and_deselects(page):
@@ -448,16 +468,18 @@ def test_clear_button_lifts_the_map_filter_and_deselects(page):
         [],
         None,
         no_update,
+        no_update,
     )
     assert page.filter_table_from_map(*args, [], False, "C-12") == (
         no_update,
         None,
         no_update,
+        no_update,
     )
-    assert page.filter_table_from_map(*args, [], False, None) == (no_update,) * 3
+    assert page.filter_table_from_map(*args, [], False, None) == (no_update,) * 4
     # not a press: the button arriving with the page
     assert page.filter_table_from_map(None, None, 0, LISTING, [], False, "C-12") == (
-        (no_update,) * 3
+        (no_update,) * 4
     )
 
 
@@ -465,10 +487,10 @@ def test_a_new_listing_lifts_the_map_filter(page):
     _trigger((page._LISTSTORE_ID, "data"))
     assert page.filter_table_from_map(
         None, None, 0, LISTING, ["C-29"], False, "C-12"
-    ) == ([], no_update, no_update)
+    ) == ([], no_update, no_update, no_update)
     assert page.filter_table_from_map(
         None, None, 0, LISTING, [], False, None, {"sample": "C-29", "n": 2}
-    ) == (no_update, no_update, None)
+    ) == (no_update, no_update, None, no_update)
 
 
 def test_map_figure_dims_filtered_samples_and_rings_the_active_one(page):
@@ -571,7 +593,7 @@ def test_hydrate_selection_reads_the_sessions_listing_before_the_store_has_it(pa
     # desktop mode renders the page empty; the listing store is hydrated by a
     # sibling callback that may not have landed yet
     store = {**SESSION, "selected_dataset": "C-29 Map 1"}
-    options, value = page.hydrate_selection({}, list_store_data(None), store)
+    options, value, _ = page.hydrate_selection({}, list_store_data(None), store)
     assert value == "C-29 Map 1"
     assert [o["value"] for o in options] == ["none", *AVAILABLE.available_files]
 
@@ -579,6 +601,203 @@ def test_hydrate_selection_reads_the_sessions_listing_before_the_store_has_it(pa
 def test_update_selected_dataset_keeps_a_sessions_sample_records(page, mocker):
     _mock_interface(mocker, page)
     _, _, _, store = page.update_selected_dataset(
-        None, dict(SESSION), list_store_data(None), False
+        None, None, dict(SESSION), list_store_data(None), False
     )
     assert store["sample_metadata"] == LISTING["sample_metadata"]
+
+
+# C-40 has no location, X-1 is not on the sheet
+SHEET_GAPS = list_store_data(
+    AvailableDatasets(
+        available_files=["C-12", "C-40", "X-1"],
+        sample_metadata=sampleMetadata(
+            records=[
+                _record("C-12", -50.9, -72.9, "Gabbro"),
+                _record("C-40", None, None, "Gabbro"),
+            ],
+            map_samples={"C-12": "C-12", "C-40": "C-40", "X-1": "X-1"},
+        ),
+    )
+)
+
+
+def test_sample_rows_count_the_datasets_of_the_mode():
+    maps = sample_rows(LISTING, spectrum_only=False)
+    # the spectrum S-1 has no sample in the listing
+    assert [(r["sample_id"], r["n_datasets"]) for r in maps] == [
+        ("C-12", 1),
+        ("C-29", 2),
+        (NO_SAMPLE, 0),
+    ]
+    assert maps[1]["datasets"] == "C-29 Map 1 C-29 Map 2"
+    spectra = sample_rows(LISTING, spectrum_only=True)
+    assert [r["n_datasets"] for r in spectra] == [1, 0, 1]
+
+
+def test_samples_without_a_record_or_a_location_get_a_row():
+    rows = {r["sample_id"]: r for r in sample_rows(SHEET_GAPS, spectrum_only=False)}
+    assert list(rows) == ["C-12", "C-40", "X-1"]
+    assert rows["C-40"]["lat"] is None
+    assert rows["X-1"]["group_name"] == ""
+    assert rows["X-1"]["n_datasets"] == 1
+
+
+def test_datasets_without_a_sample_sheet_share_a_row():
+    listing = list_store_data(AvailableDatasets(available_files=["a", "b"]))
+    (row,) = sample_rows(listing, spectrum_only=False)
+    assert (row["sample_id"], row["n_datasets"]) == (NO_SAMPLE, 2)
+    assert listing_sample_ids(listing) == {NO_SAMPLE}
+
+
+def test_sample_map_list():
+    (hint,) = sample_map_list(LISTING, None, False, None)
+    assert "Select a sample" in hint.children
+    heading, buttons = sample_map_list(LISTING, "C-29", False, "C-29 Map 2")
+    assert heading.children == "Maps of C-29"
+    assert [(b.children, b.outline) for b in buttons.children] == [
+        ("C-29 Map 1", True),
+        ("C-29 Map 2", False),
+    ]
+
+
+def test_update_sample_rows_follows_the_filters(page):
+    _trigger((page._SAMPLEFILTER_ID, "data"))
+    rows, columns, selected = page.update_sample_rows(
+        LISTING, False, None, ["Diorite"], False, [], sample_state("C-29")
+    )
+    assert [r["sample_id"] for r in rows] == ["C-29"]
+    assert selected == {"ids": ["C-29"]}
+    assert "Maps" in [c.get("headerName") for c in columns]
+
+
+@pytest.mark.parametrize(
+    ("dataset", "expected"),
+    [("C-12", None), ("C-29 Map 1", no_update), (None, no_update)],
+)
+def test_a_sample_row_picked_drops_a_dataset_of_another_sample(page, dataset, expected):
+    _trigger((page._SAMPLEGRID_ID, "selectedRows"))
+    state, value, rows = page.sync_active_sample(
+        sample_state("C-12"), dataset, [{"sample_id": "C-29"}], LISTING
+    )
+    assert state == sample_state("C-29")
+    assert value is expected
+    assert rows is no_update
+
+
+def test_a_dataset_picked_sets_its_sample(page):
+    _trigger((page._DROPDOWN_ID, "value"))
+    assert page.sync_active_sample(
+        sample_state("C-12"), "C-29 Map 1", [{"sample_id": "C-12"}], LISTING
+    ) == (sample_state("C-29"), no_update, {"ids": ["C-29"]})
+
+
+def test_an_emptied_dataset_or_grid_selection_keeps_the_sample(page):
+    state = sample_state("C-29")
+    row = [{"sample_id": "C-29"}]
+    for trigger in (page._DROPDOWN_ID, "value"), (page._SAMPLEGRID_ID, "selectedRows"):
+        _trigger(trigger)
+        assert page.sync_active_sample(state, None, row, LISTING) == (no_update,) * 3
+    # the grid hiding the active row is not answered by selecting it again
+    assert page.sync_active_sample(state, None, [], LISTING) == (no_update,) * 3
+
+
+def test_a_sample_set_elsewhere_moves_the_grid_and_drops_a_foreign_dataset(page):
+    _trigger((page._SAMPLE_ID, "data"))
+    assert page.sync_active_sample(
+        sample_state("C-29"), "C-12", [{"sample_id": "C-12"}], LISTING
+    ) == (no_update, None, {"ids": ["C-29"]})
+    assert page.sync_active_sample(
+        sample_state(), "C-12", [{"sample_id": "C-12"}], LISTING
+    ) == (no_update, no_update, [])
+
+
+def test_a_map_click_that_picks_sample_and_dataset_together(page):
+    _trigger((page._SAMPLE_ID, "data"), (page._DROPDOWN_ID, "value"))
+    assert page.sync_active_sample(sample_state("C-12"), "C-12", [], LISTING) == (
+        no_update,
+        no_update,
+        {"ids": ["C-12"]},
+    )
+
+
+def test_hydrate_selection_restores_the_sample(page):
+    # without a dataset, the stored sample
+    assert page.hydrate_selection({}, LISTING, {"selected_sample": "C-29"}) == (
+        no_update,
+        no_update,
+        sample_state("C-29"),
+    )
+    # with one, its sample, whatever the store says
+    store = {"selected_sample": "C-29", "selected_dataset": "C-12"}
+    assert page.hydrate_selection({}, LISTING, store)[2] == sample_state("C-12")
+
+
+def test_the_metadata_panel_shows_the_active_sample(page, mocker):
+    sisi = _mock_interface(mocker, page)
+    _, md, footer, store = page.update_selected_dataset(
+        None, sample_state("C-29"), {}, LISTING, False
+    )
+    sisi.get_combined_image_metadata.assert_not_called()
+    assert md.children[0].children == "Sample C-29"
+    assert md.children[-1].children == "2 maps"
+    assert footer == []
+    assert store["selected_sample"] == "C-29"
+
+
+def test_the_metadata_panel_lists_stacked_samples(page, mocker):
+    _mock_interface(mocker, page)
+    _, md, *_ = page.update_selected_dataset(
+        None, sample_state(choices=["C-12", "C-29"]), {}, LISTING, False
+    )
+    items = md.children[1].children
+    assert [item.children for item in items] == ["C-12", "C-29"]
+
+
+def test_a_box_selection_drops_an_active_sample_outside_it(page):
+    _trigger((page._MAP_ID, "selectedData"))
+    selected = {"points": [{"curveNumber": 1, "customdata": ["x", "C-29"]}]}
+    args = (selected, None, 0, LISTING, [], False, None, None)
+    assert page.filter_table_from_map(*args, sample_state("C-12"))[3] == sample_state()
+    assert page.filter_table_from_map(*args, sample_state("C-29"))[3] is no_update
+
+
+def test_clear_and_a_listing_without_the_sample_drop_it(page):
+    args = (None, None, 1, LISTING, [], False, None, None)
+    _trigger((page.tableIDs.clearsamples.indexed, "n_clicks"))
+    assert page.filter_table_from_map(*args, sample_state("C-12"))[3] == sample_state()
+    _trigger((page._LISTSTORE_ID, "data"))
+    assert page.filter_table_from_map(*args, sample_state("C-12"))[3] is no_update
+    assert page.filter_table_from_map(*args, sample_state("gone"))[3] == sample_state()
+
+
+def test_an_active_sample_moves_and_rings_the_map(page):
+    state = sample_state("C-29")
+    focus = page.focus_map_on_selection(None, state, LISTING, None)
+    assert focus == {"sample": "C-29", "at": None, "n": 1}
+    assert page.focus_map_on_selection(None, state, LISTING, focus) is no_update
+    fig = page.update_map_figure(
+        LISTING, "Satellite", None, None, [], focus, "samples", None, state
+    )
+    assert list(fig.data[0].lat) == [-51.0]
+
+
+def test_full_dataset_view_holds_when_the_dataset_is_dropped(page):
+    state = sample_state("C-29")
+    focus = page.zoom_to_extent(1, None, "C-29 Map 1", state)
+    assert page.focus_map_on_selection(None, state, LISTING, focus) == {
+        **focus,
+        "at": None,
+    }
+
+
+def test_the_table_in_view_dims_the_map_and_is_counted(page):
+    samples = [{"sample_id": "C-12"}]
+    fig = page.update_map_figure(
+        LISTING, "Satellite", None, None, [], None, "samples", samples, None
+    )
+    assert fig.data[1].selectedpoints == (0,)
+    assert page.update_table_count(None, LISTING, False, "samples", samples) == (
+        "1 of 3 samples"
+    )
+    assert page.show_view("samples") == (False, True)
+    assert page.show_view("datasets") == (True, False)

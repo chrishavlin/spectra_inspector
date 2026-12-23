@@ -329,6 +329,14 @@
   margin-top: 0.25rem;
 }
 
+.si-sample-maps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  max-height: 8rem;
+  overflow-y: auto;
+}
+
 /* dbc.RadioItems as a button group: each option is wrapped in a .form-check,
    which keeps Bootstrap's own .btn-group rules from joining the buttons. */
 .si-button-radio .form-check {

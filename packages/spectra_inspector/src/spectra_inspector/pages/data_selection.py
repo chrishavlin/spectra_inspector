@@ -1,10 +1,17 @@
-"""The data selection page: the sample map beside the metadata of the selected
-dataset, and the dataset table across the page below them.
+"""The data selection page: the sample map beside the metadata of the selection,
+and the sample or dataset table across the page below them.
 
-The selection is the value of the (hidden) dataset dropdown, which
+There are two selections: the active dataset and the active sample. A dataset
+brings its sample with it, and picking a sample drops a dataset of another one.
+`sync_active_sample` is the only callback that may carry either into the other:
+dash refuses a cycle between callbacks, so nothing downstream of the sample
+store may write the dataset dropdown.
+
+The dataset selection is the value of the (hidden) dataset dropdown, which
 `update_selected_dataset` carries into the user store; everything else on the
 page is a view of it. The table and the map are linked through the grid's
-``virtualRowData``, the rows left after every filter: `update_map_figure` dims
+``virtualRowData``, the rows left after every filter (of the table in view):
+`update_map_figure` dims
 the samples that have no row left, and picking samples on the map
 (`filter_table_from_map`) is one more filter on the table.
 """
@@ -12,6 +19,7 @@ the samples that have no row left, and picking samples on the map
 import dash
 import dash_bootstrap_components as dbc
 from dash import (
+    ALL,
     ClientsideFunction,
     Input,
     Output,
@@ -38,12 +46,21 @@ from spectra_inspector.components.dataset_selector import (
     session_listing,
 )
 from spectra_inspector.components.dataset_table import (
+    NO_SAMPLE,
+    SAMPLES_VIEW,
     count_label,
     dataset_table,
     datasetTableLayoutIDs,
     facet_values,
     filter_rows,
+    listing_sample_ids,
+    sample_column_defs,
     sample_filter_label,
+    sample_map_list,
+    sample_of,
+    sample_row,
+    sample_rows,
+    sample_state,
     table_rows,
 )
 from spectra_inspector.components.nested_accordian import nested_accordian
@@ -80,6 +97,9 @@ _LISTSTORE_ID = selectorIDs.liststore.indexed
 _MODE_ID = selectorIDs.spectrumonly.indexed
 _GRID_ID = tableIDs.grid.indexed
 _SAMPLEFILTER_ID = tableIDs.samplefilter.indexed
+_VIEW_ID = tableIDs.view.indexed
+_SAMPLE_ID = tableIDs.sample.indexed
+_SAMPLEGRID_ID = tableIDs.samplegrid.indexed
 
 # the id types of the controls that filter the table's rows
 _FILTER_TYPES = frozenset(
@@ -170,9 +190,63 @@ def sample_summary(dataset: str, sample_metadata: dict | None) -> html.Div:
     return html.Div(children, className="mb-2")
 
 
+def active_sample_summary(
+    listing: dict | None, sample_id: str, spectrum_only: bool
+) -> html.Div:
+    """What the sheet says about the active sample, for when it has no active
+    dataset."""
+    row = sample_row(listing, sample_id, spectrum_only)
+    title = sample_id if sample_id == NO_SAMPLE else f"Sample {sample_id}"
+    parts = []
+    if row["group_name"]:
+        parts.append(f"group {row['group_name']}")
+    if row["sample_type"]:
+        parts.append(row["sample_type"])
+    if row["lat"] is not None and row["lon"] is not None:
+        parts.append(f"{row['lat']:.5f}, {row['lon']:.5f}")
+    else:
+        parts.append("no location")
+    if row["elevation"] is not None:
+        parts.append(f"{row['elevation']:.0f} m")
+    kind = "spectra" if spectrum_only else "maps"
+    if row["n_datasets"] == 1:
+        kind = "spectrum" if spectrum_only else "map"
+
+    children = [
+        html.Div(title, className="fw-bold"),
+        html.Div(" · ".join(parts)),
+    ]
+    if row["description"]:
+        children.append(html.Div(row["description"], className="text-muted"))
+    children.append(html.Div(f"{row['n_datasets']} {kind}", className="mt-2"))
+    return html.Div(children)
+
+
+def sample_choice_list(sample_ids: list[str]) -> html.Div:
+    """The samples sharing the clicked spot, to choose one of."""
+    return html.Div(
+        [
+            html.Div(
+                f"{len(sample_ids)} samples at this point:", className="fw-bold mb-2"
+            ),
+            dbc.ListGroup(
+                [
+                    dbc.ListGroupItem(
+                        sample_id,
+                        id=tableIDs.choice.at(sample_id),
+                        action=True,
+                        n_clicks=0,
+                    )
+                    for sample_id in sample_ids
+                ]
+            ),
+        ]
+    )
+
+
 def metadata_placeholder() -> html.Div:
     return html.Div(
-        "Select a dataset in the table to see its metadata.",
+        "Select a sample or a dataset to see its metadata.",
         className="text-muted",
     )
 
@@ -236,6 +310,7 @@ def layout(**kwargs) -> html.Div:  # noqa: ARG001
     Output("metadata-footer", "children"),
     Output(USER_STORE_DIV_ID, "data"),
     Input(_DROPDOWN_ID, "value"),
+    Input(_SAMPLE_ID, "data"),
     State(USER_STORE_DIV_ID, "data"),
     State(_LISTSTORE_ID, "data"),
     State(_MODE_ID, "value"),
@@ -243,11 +318,15 @@ def layout(**kwargs) -> html.Div:  # noqa: ARG001
 )
 def update_selected_dataset(
     input_value: str | None,
+    state: dict | None,
     current_user_data: dict,
     listing: dict | None,
     spectrum_only_switch: bool | None = False,
 ):
     """Carry the selection into the user store and show its metadata.
+
+    This is the page's one writer of the user store on a selection, the active
+    sample included: two callbacks would overwrite each other's `State`.
 
     This must not write the listing store: the table's rows, and through them
     the selection, are derived from that store, so an edge from the selection
@@ -263,6 +342,8 @@ def update_selected_dataset(
 
     new_user_data = updateDataStore(current_user_data, "selected_dataset", input_value)
     new_user_data = updateDataStore(new_user_data, "spectrum_only", spectrum_only)
+    state = state or sample_state()
+    new_user_data = updateDataStore(new_user_data, "selected_sample", state["sample"])
     if listing is not None and session_listing(current_user_data) is None:
         # the sample sheet records of the listing the selection was made from.
         # A desktop session already holds its own, and on a fresh mount the
@@ -284,8 +365,16 @@ def update_selected_dataset(
             sample_summary(input_value, sample_metadata),
             nested_accordian(meta_dict),
         ]
+    elif state["sample"]:
+        md = active_sample_summary(
+            session_listing(current_user_data) or listing,
+            state["sample"],
+            spectrum_only,
+        )
     else:
         md = metadata_placeholder()
+    if state["choices"]:
+        md = sample_choice_list(state["choices"])
     new_user_data = updateDataStore(new_user_data, "metadata_json", meta_json_str)
 
     dataset = input_value if has_input else None
@@ -340,13 +429,16 @@ def refresh_listing(
 @callback(
     Output(_DROPDOWN_ID, "options", allow_duplicate=True),
     Output(_DROPDOWN_ID, "value", allow_duplicate=True),
+    Output(_SAMPLE_ID, "data", allow_duplicate=True),
     Input(_LISTSTORE_ID, "id"),
     State(_LISTSTORE_ID, "data"),
     State(USER_STORE_DIV_ID, "data"),
     prevent_initial_call="initial_duplicate",
 )
 def hydrate_selection(_store_id: dict, listing: dict | None, user_data: dict | None):
-    """Show a freshly mounted page the dataset the session already has active.
+    """Show a freshly mounted page the dataset and sample the session already
+    has active. A dataset's sample wins over the stored one, which is stale
+    once the inspector has moved to another dataset.
 
     Pages are rebuilt on every navigation and the layout cannot read the user
     store, so coming back from the inspector would otherwise show nothing
@@ -359,9 +451,12 @@ def hydrate_selection(_store_id: dict, listing: dict | None, user_data: dict | N
     # a desktop session's listing reaches the store after mount, like this
     listing = session_listing(user_data) or listing
     names = dataset_names(listing or {}, store.spectrum_only)
-    if not selected or selected == "none" or selected not in names:
-        return no_update, no_update
-    return dropdown_options(names), selected
+    if selected and selected != "none" and selected in names:
+        state = sample_state(sample_of(listing, selected))
+        return dropdown_options(names), selected, state
+    if store.selected_sample in listing_sample_ids(listing):
+        return no_update, no_update, sample_state(store.selected_sample)
+    return no_update, no_update, no_update
 
 
 @callback(
@@ -425,12 +520,17 @@ def update_table_rows(
     Output(tableIDs.samplebadge.indexed, "children"),
     Input(_SAMPLEFILTER_ID, "data"),
     Input(_DROPDOWN_ID, "value"),
+    Input(_SAMPLE_ID, "data"),
 )
-def update_clear_display(samples: list[str] | None, selected: str | None):
+def update_clear_display(
+    samples: list[str] | None, selected: str | None, state: dict | None = None
+):
     """Show "Clear" while there is something for it to clear: a map filter,
-    which the badge beside it names, or an active dataset. Bootstrap hides the
-    badge while it is empty."""
-    has_selection = bool(selected) and selected != "none"
+    which the badge beside it names, or an active dataset or sample. Bootstrap
+    hides the badge while it is empty."""
+    has_selection = (bool(selected) and selected != "none") or bool(
+        (state or {}).get("sample")
+    )
     return (
         not (samples or has_selection),
         sample_filter_label(samples) if samples else "",
@@ -483,12 +583,182 @@ def sync_table_selection(selected_rows: list[dict] | dict | None, value: str | N
     return no_update, []
 
 
-clientside_callback(
-    ClientsideFunction(namespace="dataset_table", function_name="quick_filter"),
-    Output(_GRID_ID, "dashGridOptions"),
-    Input(tableIDs.search.indexed, "value"),
-    State(_GRID_ID, "dashGridOptions"),
+for _grid_id in (_GRID_ID, _SAMPLEGRID_ID):
+    clientside_callback(
+        ClientsideFunction(namespace="dataset_table", function_name="quick_filter"),
+        Output(_grid_id, "dashGridOptions"),
+        Input(tableIDs.search.indexed, "value"),
+        State(_grid_id, "dashGridOptions"),
+    )
+
+
+@callback(
+    Output(tableIDs.samplesview.indexed, "hidden"),
+    Output(tableIDs.datasetsview.indexed, "hidden"),
+    Input(_VIEW_ID, "value"),
 )
+def show_view(view: str):
+    samples = view == SAMPLES_VIEW
+    return not samples, samples
+
+
+@callback(
+    Output(_SAMPLEGRID_ID, "rowData"),
+    Output(_SAMPLEGRID_ID, "columnDefs"),
+    Output(_SAMPLEGRID_ID, "selectedRows", allow_duplicate=True),
+    Input(_LISTSTORE_ID, "data"),
+    Input(_MODE_ID, "value"),
+    Input(tableIDs.groups.indexed, "value"),
+    Input(tableIDs.types.indexed, "value"),
+    Input(tableIDs.located.indexed, "value"),
+    Input(_SAMPLEFILTER_ID, "data"),
+    State(_SAMPLE_ID, "data"),
+    prevent_initial_call="initial_duplicate",
+)
+def update_sample_rows(
+    listing: dict | None,
+    spectrum_only: bool | None,
+    groups: list[str] | None,
+    types: list[str] | None,
+    located_only: bool | None,
+    samples: list[str] | None,
+    state: dict | None,
+):
+    """`update_table_rows` for the sample grid, under the same controls."""
+    shown = filter_rows(
+        sample_rows(listing, bool(spectrum_only)),
+        groups=groups,
+        types=types,
+        located_only=bool(located_only),
+        samples=samples,
+    )
+    triggered = {
+        component_id["type"]
+        for component_id in ctx.triggered_prop_ids.values()
+        if isinstance(component_id, dict)
+    }
+    active = (state or {}).get("sample")
+    selected_rows = no_update
+    if (
+        triggered
+        and triggered <= _FILTER_TYPES
+        and any(row["sample_id"] == active for row in shown)
+    ):
+        selected_rows = {"ids": [active]}
+    return shown, sample_column_defs(bool(spectrum_only)), selected_rows
+
+
+def selected_sample_row(selected_rows: list[dict] | dict | None) -> str | None:
+    """`selected_row_name` for the sample grid."""
+    if not selected_rows:
+        return None
+    if isinstance(selected_rows, dict):
+        ids = selected_rows.get("ids") or []
+        return ids[0] if ids else None
+    return selected_rows[0].get("sample_id")
+
+
+@callback(
+    Output(_SAMPLE_ID, "data", allow_duplicate=True),
+    Output(_DROPDOWN_ID, "value", allow_duplicate=True),
+    Output(_SAMPLEGRID_ID, "selectedRows", allow_duplicate=True),
+    Input(_SAMPLE_ID, "data"),
+    Input(_DROPDOWN_ID, "value"),
+    Input(_SAMPLEGRID_ID, "selectedRows"),
+    State(_LISTSTORE_ID, "data"),
+    prevent_initial_call=True,
+)
+def sync_active_sample(
+    state: dict | None,
+    value: str | None,
+    selected_rows: list[dict] | dict | None,
+    listing: dict | None,
+):
+    """Keep the active sample, the active dataset and the sample grid in step.
+
+    A row picked in the grid becomes the active sample. A dataset that has just
+    become active brings its sample; otherwise the sample stands, and a dataset
+    of another one is dropped. An emptied dataset selection keeps the sample,
+    and an emptied grid selection is the grid hiding a filtered row.
+    """
+    state = state or sample_state()
+    has_value = bool(value) and value != "none"
+    # a listing that does not have the dataset (yet) says nothing of its sample
+    listed = has_value and any(
+        value in dataset_names(listing or {}, mode) for mode in (False, True)
+    )
+    trigger_ids = list(ctx.triggered_prop_ids.values())
+    picked = selected_sample_row(selected_rows)
+
+    new_state = state
+    if _SAMPLEGRID_ID in trigger_ids and picked and picked != state["sample"]:
+        new_state = sample_state(picked)
+    elif _DROPDOWN_ID in trigger_ids and listed:
+        new_state = sample_state(sample_of(listing, value))
+
+    sample = new_state["sample"]
+    new_value = no_update
+    if sample and listed and sample_of(listing, value) != sample:
+        new_value = None
+
+    # never in answer to the grid alone: it reports nothing selected for a row
+    # it is not showing, and selecting that row again would go round for ever
+    new_rows = no_update
+    if picked != sample and any(t != _SAMPLEGRID_ID for t in trigger_ids):
+        new_rows = {"ids": [sample]} if sample else []
+    return (
+        no_update if new_state == state else new_state,
+        new_value,
+        new_rows,
+    )
+
+
+@callback(
+    Output(tableIDs.samplemaps.indexed, "children"),
+    Input(_SAMPLE_ID, "data"),
+    Input(_DROPDOWN_ID, "value"),
+    Input(_LISTSTORE_ID, "data"),
+    Input(_MODE_ID, "value"),
+)
+def update_sample_maps(
+    state: dict | None,
+    selected: str | None,
+    listing: dict | None,
+    spectrum_only: bool | None,
+):
+    return sample_map_list(
+        listing, (state or {}).get("sample"), bool(spectrum_only), selected
+    )
+
+
+def _clicked_index() -> str | None:
+    """The index of the pattern-matched button that was clicked, None when the
+    callback fired for buttons arriving in the page."""
+    if not isinstance(ctx.triggered_id, dict):
+        return None
+    if not any(trigger.get("value") for trigger in ctx.triggered):
+        return None
+    return ctx.triggered_id["index"]
+
+
+@callback(
+    Output(_DROPDOWN_ID, "value", allow_duplicate=True),
+    Input(tableIDs.mapitem.at(ALL), "n_clicks"),
+    prevent_initial_call=True,
+)
+def pick_sample_map(_n_clicks: list[int]):
+    name = _clicked_index()
+    return no_update if name is None else name
+
+
+@callback(
+    Output(_SAMPLE_ID, "data", allow_duplicate=True),
+    Input(tableIDs.choice.at(ALL), "n_clicks"),
+    prevent_initial_call=True,
+)
+def choose_stacked_sample(_n_clicks: list[int]):
+    sample_id = _clicked_index()
+    return no_update if sample_id is None else sample_state(sample_id)
 
 
 @callback(
@@ -496,20 +766,30 @@ clientside_callback(
     Input(_GRID_ID, "virtualRowData"),
     Input(_LISTSTORE_ID, "data"),
     Input(_MODE_ID, "value"),
+    Input(_VIEW_ID, "value"),
+    Input(_SAMPLEGRID_ID, "virtualRowData"),
     prevent_initial_call=True,
 )
 def update_table_count(
     virtual_rows: list[dict] | None,
     listing: dict | None,
     spectrum_only: bool | None,
+    view: str | None = None,
+    virtual_samples: list[dict] | None = None,
 ):
-    n_total = len(dataset_names(listing or {}, bool(spectrum_only)))
+    samples = view == SAMPLES_VIEW
+    if samples:
+        virtual_rows = virtual_samples
+        n_total = len(listing_sample_ids(listing))
+    else:
+        n_total = len(dataset_names(listing or {}, bool(spectrum_only)))
     n_shown = n_total if virtual_rows is None else len(virtual_rows)
     return count_label(
         min(n_shown, n_total),
         n_total,
         truncated=bool((listing or {}).get("truncated")),
         spectrum_only=bool(spectrum_only),
+        samples=samples,
     )
 
 
@@ -531,6 +811,9 @@ def _visible_samples(virtual_rows: list[dict] | None) -> set[str] | None:
     Input(_DROPDOWN_ID, "value"),
     State(_SAMPLEFILTER_ID, "data"),
     Input(_MAP_FOCUS_ID, "data"),
+    Input(_VIEW_ID, "value"),
+    Input(_SAMPLEGRID_ID, "virtualRowData"),
+    Input(_SAMPLE_ID, "data"),
     prevent_initial_call=True,
 )
 def update_map_figure(
@@ -540,12 +823,16 @@ def update_map_figure(
     selected: str | None,
     sample_filter: list[str] | None,
     focus: dict | None = None,
+    view: str | None = None,
+    virtual_samples: list[dict] | None = None,
+    state: dict | None = None,
 ):
     """The one writer of the map figure, and always a whole figure.
 
     Everything that decides the figure is an input: the listing's samples, the
-    map style, the samples dimmed because the table has no row left for them,
-    and the active dataset's sample, which is ringed and centered on. Answering
+    map style, the samples dimmed because the table in view has no row left for
+    them, and the active dataset's sample (without one, the active sample),
+    which is ringed and centered on. Answering
     some of these with a `Patch` does not work: several inputs change in one
     round (a new listing changes the rows and clears the selection), dash then
     calls this again before the first answer is back and drops that answer, so
@@ -566,6 +853,9 @@ def update_map_figure(
     meta = _listing_metadata(listing)
     records = meta.get("records") or []
     active_sample = (meta.get("map_samples") or {}).get(selected) if selected else None
+    active_sample = active_sample or (state or {}).get("sample")
+    if view == SAMPLES_VIEW:
+        virtual_rows = virtual_samples
     styling = sample_map.point_styling(
         records, _visible_samples(virtual_rows), active_sample
     )
@@ -625,28 +915,41 @@ def update_map_figure(
     Input(_MAP_EXTENT_ID, "n_clicks"),
     State(_MAP_FOCUS_ID, "data"),
     State(_DROPDOWN_ID, "value"),
+    State(_SAMPLE_ID, "data"),
     prevent_initial_call=True,
 )
-def zoom_to_extent(n_clicks: int | None, focus: dict | None, selected: str | None):
-    """ "Full Dataset": show every sample, whatever dataset is active."""
+def zoom_to_extent(
+    n_clicks: int | None,
+    focus: dict | None,
+    selected: str | None,
+    state: dict | None = None,
+):
+    """ "Full Dataset": show every sample, whatever is active. The active sample
+    goes along, so that dropping its dataset does not count as a new sample."""
     if not n_clicks:
         return no_update
-    return {"extent": True, "at": selected, "n": (focus or {}).get("n", 0) + 1}
+    extent = {"extent": True, "at": selected, "n": (focus or {}).get("n", 0) + 1}
+    sample = (state or {}).get("sample")
+    return {**extent, "sample": sample} if sample else extent
 
 
 @callback(
     Output(_MAP_FOCUS_ID, "data", allow_duplicate=True),
     Input(_DROPDOWN_ID, "value"),
+    Input(_SAMPLE_ID, "data"),
     State(_LISTSTORE_ID, "data"),
     State(_MAP_FOCUS_ID, "data"),
     prevent_initial_call=True,
 )
 def focus_map_on_selection(
-    selected: str | None, listing: dict | None, focus: dict | None
+    selected: str | None,
+    state: dict | None,
+    listing: dict | None,
+    focus: dict | None,
 ):
-    """A dataset made active by anything but a click on the map (a row of the
-    table, the session's dataset on coming back to the page) moves the map as
-    that click would.
+    """A dataset or sample made active by anything but a click on the map (a
+    row of a table, the session's selection on coming back to the page) moves
+    the map as that click would.
 
     The focus names the dataset it was made for in ``at``, which is how the
     click's own selection is told apart here. Deselecting forgets the name and
@@ -654,11 +957,16 @@ def focus_map_on_selection(
     it again.
     """
     focus = focus or {}
+    meta = _listing_metadata(listing)
     if not selected or selected == "none":
+        sample = (state or {}).get("sample")
+        if sample != focus.get("sample") and sample_map.sample_location(
+            meta.get("records"), sample
+        ):
+            return {"sample": sample, "at": None, "n": focus.get("n", 0) + 1}
         return {**focus, "at": None} if focus.get("at") else no_update
     if focus.get("at") == selected:
         return no_update
-    meta = _listing_metadata(listing)
     sample = (meta.get("map_samples") or {}).get(selected)
     if sample_map.sample_location(meta.get("records"), sample) is None:
         return no_update
@@ -669,6 +977,7 @@ def focus_map_on_selection(
     Output(_SAMPLEFILTER_ID, "data"),
     Output(_DROPDOWN_ID, "value", allow_duplicate=True),
     Output(_MAP_FOCUS_ID, "data"),
+    Output(_SAMPLE_ID, "data", allow_duplicate=True),
     Input(_MAP_ID, "selectedData"),
     Input(_MAP_ID, "clickData"),
     Input(tableIDs.clearsamples.indexed, "n_clicks"),
@@ -677,6 +986,7 @@ def focus_map_on_selection(
     State(_MODE_ID, "value"),
     State(_DROPDOWN_ID, "value"),
     State(_MAP_FOCUS_ID, "data"),
+    State(_SAMPLE_ID, "data"),
     prevent_initial_call=True,
 )
 def filter_table_from_map(
@@ -688,6 +998,7 @@ def filter_table_from_map(
     spectrum_only: bool | None,
     current_value: str | None,
     focus: dict | None = None,
+    state: dict | None = None,
 ):
     """Samples picked on the map filter the table.
 
@@ -702,6 +1013,10 @@ def filter_table_from_map(
     Otherwise picking samples clears a selection that is not a dataset of one
     of them: the map named samples, and the active dataset is of another.
 
+    A click also makes its sample the active one; on a stack of samples none is,
+    and they are offered to choose from. A box drops an active sample outside
+    it, "Clear" drops it, and a new listing does if it lacks the sample.
+
     A click on a sample is also what the map goes to (`update_map_figure`):
     the sample, the dataset the click leaves active and a running count of the
     requests go to the focus store. A new listing empties it.
@@ -714,6 +1029,8 @@ def filter_table_from_map(
     records = _listing_metadata(listing).get("records") or []
     known = {str(r["sample_id"]) for r in records}
     trigger_props = {t["prop_id"].rpartition(".")[2] for t in ctx.triggered}
+    state = state or sample_state()
+    new_state = state
 
     samples: list[str] = []
     new_value = no_update
@@ -725,20 +1042,32 @@ def filter_table_from_map(
             s for s in sample_map.sample_ids_from_points(click_data) if s in known
         ]
         if not samples:
-            return no_update, no_update, no_update
+            return (no_update,) * 4
         focus_sample = samples[0]
         samples = sample_map.colocated_sample_ids(records, samples)
         clicked = True
+        new_state = (
+            sample_state(choices=samples)
+            if len(samples) > 1
+            else sample_state(focus_sample)
+        )
     elif "selectedData" in trigger_props:
         picked = sample_map.sample_ids_from_points(selected_data)
         samples = [s for s in picked if s in known]
+        if samples:
+            active = state["sample"] if state["sample"] in samples else None
+            new_state = sample_state(active)
     elif "n_clicks" in trigger_props and _n_clear:
         if current_value and current_value != "none":
             new_value = None
+        new_state = sample_state()
     elif "data" not in trigger_props:
-        return no_update, no_update, no_update
-    elif focus:
-        new_focus = None
+        return (no_update,) * 4
+    else:
+        if focus:
+            new_focus = None
+        listed = state["sample"] in listing_sample_ids(listing)
+        new_state = sample_state(state["sample"] if listed else None)
 
     if samples:
         rows = filter_rows(table_rows(listing, bool(spectrum_only)), samples=samples)
@@ -756,4 +1085,5 @@ def filter_table_from_map(
         }
 
     new_filter = no_update if samples == current else samples
-    return new_filter, new_value, new_focus
+    new_sample = no_update if new_state == state else new_state
+    return new_filter, new_value, new_focus, new_sample
