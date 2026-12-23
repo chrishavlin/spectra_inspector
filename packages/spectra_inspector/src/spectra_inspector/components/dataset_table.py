@@ -1,6 +1,18 @@
-"""The dataset table of the data selection page.
+"""The sample and dataset tables of the data selection page.
 
-One row per dataset of the current listing, joined to the sample sheet record
+The page shows one of two views (the `view` toggle). "Datasets" is a flat table
+of the listing. "Samples" has one row per sample with the maps (or spectra,
+following the Maps / Spectra control) of the active sample listed below it:
+grouping rows in the grid needs AG Grid Enterprise. Both views share the search
+box and the filters above them.
+
+The active sample is held in the `sample` store as
+``{"sample": id or None, "choices": [ids]}``, where ``choices`` are samples
+stacked on one spot of the map that are still to be chosen between. Datasets the
+listing assigns no sample to are gathered under `NO_SAMPLE`, so that they can be
+reached without a sample sheet.
+
+In the dataset view there is one row per dataset of the current listing, joined to the sample sheet record
 of the sample it belongs to, so the listing can be searched, sorted and
 filtered on what the sheet says about a sample. A dataset the sheet does not
 know still gets a row, with those cells left blank.
@@ -35,6 +47,7 @@ from spectra_inspector.components.dataset_selector import (
     dropdown_options,
     initial_listing,
     list_store_data,
+    natural_key,
     refresh_button,
 )
 from spectra_inspector.components.layout_ids import ID, indexedLayoutIDMapper
@@ -44,6 +57,16 @@ from spectra_inspector.utilities.model import AvailableDatasets
 MODE_OPTIONS = [
     {"label": "Maps", "value": False},
     {"label": "Spectra", "value": True},
+]
+
+# the row that stands for the datasets without a sample
+NO_SAMPLE = "(no sample)"
+
+SAMPLES_VIEW = "samples"
+DATASETS_VIEW = "datasets"
+VIEW_OPTIONS = [
+    {"label": "Samples", "value": SAMPLES_VIEW},
+    {"label": "Datasets", "value": DATASETS_VIEW},
 ]
 
 # field, header, minimum width in pixels
@@ -96,6 +119,27 @@ COLUMN_DEFS: list[dict[str, Any]] = [
 ]
 
 
+def sample_column_defs(spectrum_only: bool) -> list[dict[str, Any]]:
+    columns = {column["field"]: column for column in COLUMN_DEFS}
+    return [
+        {**columns["sample_id"], "pinned": "left"},
+        columns["group_name"],
+        columns["sample_type"],
+        columns["description"],
+        {
+            "field": "n_datasets",
+            "headerName": "Spectra" if spectrum_only else "Maps",
+            "filter": "agNumberColumnFilter",
+            "type": "rightAligned",
+            "minWidth": 90,
+        },
+        columns["lat"],
+        columns["lon"],
+        # the dataset names, for the search box alone
+        {"field": "datasets", "hide": True},
+    ]
+
+
 class datasetTableLayoutIDs(indexedLayoutIDMapper, base="dataset-table"):
     grid = ID()
     search = ID()
@@ -107,6 +151,19 @@ class datasetTableLayoutIDs(indexedLayoutIDMapper, base="dataset-table"):
     samplebadge = ID()
     clearsamples = ID()
     count = ID()
+    view = ID()
+    sample = ID()
+    samplegrid = ID()
+    samplesview = ID()
+    datasetsview = ID()
+    samplemaps = ID()
+    mapitem = ID()
+    choice = ID()
+
+
+def sample_state(sample: str | None = None, choices: list[str] | None = None) -> dict:
+    """The contents of the active sample store."""
+    return {"sample": sample, "choices": list(choices or [])}
 
 
 def _text(value: Any) -> str:
@@ -157,6 +214,99 @@ def table_rows(listing: dict[str, Any] | None, spectrum_only: bool) -> list[dict
     return rows
 
 
+def sample_of(listing: dict[str, Any] | None, name: str) -> str:
+    """The sample a dataset is listed under."""
+    meta = (listing or {}).get("sample_metadata") or {}
+    return (meta.get("map_samples") or {}).get(name) or NO_SAMPLE
+
+
+def sample_datasets(
+    listing: dict[str, Any] | None, sample_id: str, spectrum_only: bool
+) -> list[str]:
+    return [
+        name
+        for name in dataset_names(listing or {}, spectrum_only)
+        if sample_of(listing, name) == sample_id
+    ]
+
+
+def listing_sample_ids(listing: dict[str, Any] | None) -> set[str]:
+    """Every sample with a row: those of the sheet's records and those of the
+    datasets in either mode."""
+    meta = (listing or {}).get("sample_metadata") or {}
+    ids = {str(r["sample_id"]) for r in meta.get("records") or []}
+    for spectrum_only in (False, True):
+        ids.update(
+            sample_of(listing, name)
+            for name in dataset_names(listing or {}, spectrum_only)
+        )
+    return ids
+
+
+def sample_row(
+    listing: dict[str, Any] | None, sample_id: str, spectrum_only: bool
+) -> dict:
+    meta = (listing or {}).get("sample_metadata") or {}
+    record: dict = next(
+        (r for r in meta.get("records") or [] if str(r["sample_id"]) == sample_id),
+        {},
+    )
+    names = sample_datasets(listing, sample_id, spectrum_only)
+    return {
+        "sample_id": sample_id,
+        "group_name": _text(record.get("group_name")),
+        "sample_type": _text(record.get("sample_type")),
+        "description": _text(record.get("description")),
+        "lat": _number(record.get("lat")),
+        "lon": _number(record.get("lon")),
+        "elevation": _number(record.get("elevation")),
+        "n_datasets": len(names),
+        "datasets": " ".join(names),
+    }
+
+
+def sample_rows(listing: dict[str, Any] | None, spectrum_only: bool) -> list[dict]:
+    """One row per sample, in natural order with `NO_SAMPLE` last."""
+    ids = sorted(listing_sample_ids(listing), key=natural_key)
+    ids.sort(key=lambda sample_id: sample_id == NO_SAMPLE)
+    return [sample_row(listing, sample_id, spectrum_only) for sample_id in ids]
+
+
+def sample_map_list(
+    listing: dict[str, Any] | None,
+    sample_id: str | None,
+    spectrum_only: bool,
+    selected: str | None,
+) -> list:
+    """The active sample's datasets, each a button that selects it."""
+    kind = "spectra" if spectrum_only else "maps"
+    if not sample_id:
+        return [
+            html.Div(f"Select a sample to list its {kind}.", className="text-muted")
+        ]
+    names = sample_datasets(listing, sample_id, spectrum_only)
+    if not names:
+        return [html.Div(f"{sample_id} has no {kind}.", className="text-muted")]
+    ids = datasetTableLayoutIDs(index=0)
+    return [
+        html.Div(f"{kind.capitalize()} of {sample_id}", className="fw-bold"),
+        html.Div(
+            [
+                dbc.Button(
+                    name,
+                    id=ids.mapitem.at(name),
+                    color="primary",
+                    outline=name != selected,
+                    size="sm",
+                    n_clicks=0,
+                )
+                for name in names
+            ],
+            className="si-sample-maps",
+        ),
+    ]
+
+
 def has_location(row: dict) -> bool:
     return row.get("lat") is not None and row.get("lon") is not None
 
@@ -200,11 +350,17 @@ def filter_rows(
 
 
 def count_label(
-    n_shown: int, n_total: int, truncated: bool = False, spectrum_only: bool = False
+    n_shown: int,
+    n_total: int,
+    truncated: bool = False,
+    spectrum_only: bool = False,
+    samples: bool = False,
 ) -> str:
     """The line under the grid: how many rows survive the filters, and a note
     when the listing itself is only the first part of what is on disk."""
-    if spectrum_only:
+    if samples:
+        kind = "sample" if n_total == 1 else "samples"
+    elif spectrum_only:
         kind = "spectrum" if n_total == 1 else "spectra"
     else:
         kind = "dataset" if n_total == 1 else "datasets"
@@ -212,7 +368,9 @@ def count_label(
         label = f"{n_total} {kind}"
     else:
         label = f"{n_shown} of {n_total} {kind}"
-    if truncated:
+    if truncated and samples:
+        label += " (the scan stopped at the server's dataset limit)"
+    elif truncated:
         label += (
             f" (the first {n_total} found: the scan stopped at the server's "
             "dataset limit)"
@@ -274,6 +432,11 @@ def dataset_table(
                 storage_type="memory",
                 data=[],
             ),
+            dcc.Store(
+                id=IDS.sample.indexed,
+                storage_type="memory",
+                data=sample_state(),
+            ),
             dcc.Dropdown(
                 dropdown_options(dataset_names(listing, spectrum_only=False)),
                 id=selector_ids.dropdown.indexed,
@@ -285,6 +448,17 @@ def dataset_table(
 
     toolbar = html.Div(
         [
+            dbc.RadioItems(
+                id=IDS.view.indexed,
+                options=VIEW_OPTIONS,
+                value=SAMPLES_VIEW,
+                persistence=True,
+                persistence_type="memory",
+                className="btn-group si-button-radio",
+                input_class_name="btn-check",
+                label_class_name="btn btn-outline-secondary",
+                label_checked_class_name="active",
+            ),
             dbc.Input(
                 id=IDS.search.indexed,
                 type="search",
@@ -370,10 +544,54 @@ def dataset_table(
         style={"height": "26rem", "width": "100%"},
     )
 
+    samples = sample_rows(listing, spectrum_only=False)
+    samplegrid = dag.AgGrid(
+        id=IDS.samplegrid.indexed,
+        columnDefs=sample_column_defs(spectrum_only=False),
+        rowData=samples,
+        getRowId="params.data.sample_id",
+        defaultColDef={"sortable": True, "resizable": True},
+        columnSize="responsiveSizeToFit",
+        dashGridOptions={
+            "rowSelection": {
+                "mode": "singleRow",
+                "checkboxes": False,
+                "enableClickSelection": True,
+            },
+            "includeHiddenColumnsInQuickFilter": True,
+            "animateRows": False,
+            "enableCellTextSelection": True,
+            "ensureDomOrder": True,
+            "tooltipShowDelay": 500,
+            "localeText": {"noRowsToShow": "No samples to show."},
+        },
+        className="si-grid si-dataset-grid",
+        style={"height": "22rem", "width": "100%"},
+    )
+    views = [
+        html.Div(
+            [
+                samplegrid,
+                html.Div(
+                    sample_map_list(listing, None, False, None),
+                    id=IDS.samplemaps.indexed,
+                    className="mt-2",
+                ),
+            ],
+            id=IDS.samplesview.indexed,
+        ),
+        html.Div(grid, id=IDS.datasetsview.indexed, hidden=True),
+    ]
+
     footer = html.Div(
         [
             html.Span(
-                count_label(len(rows), len(rows), truncated=listing["truncated"]),
+                count_label(
+                    len(samples),
+                    len(samples),
+                    truncated=listing["truncated"],
+                    samples=True,
+                ),
                 id=IDS.count.indexed,
                 className="text-muted small",
             ),
@@ -382,7 +600,7 @@ def dataset_table(
     )
 
     layout = html.Div(
-        [state, toolbar, grid, footer],
+        [state, toolbar, *views, footer],
         id=IDS.div.indexed,
         className="si-dataset-table",
     )

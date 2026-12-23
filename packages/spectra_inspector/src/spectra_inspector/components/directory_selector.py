@@ -793,6 +793,7 @@ def store_working_directory(
     )
     # the previous selection came from a directory that is no longer loaded
     new_user_data = updateDataStore(new_user_data, "selected_dataset", "none")
+    new_user_data = updateDataStore(new_user_data, "selected_sample", None)
     new_user_data = updateDataStore(new_user_data, "metadata_json", "")
     return new_user_data, [None] * n_dropdowns
 
