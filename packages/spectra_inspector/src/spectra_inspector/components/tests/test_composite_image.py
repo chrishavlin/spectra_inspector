@@ -1,5 +1,6 @@
 import numpy as np
 import pytest
+from dash import no_update
 
 from spectra_inspector.components import composite_image as ci
 from spectra_inspector.components.scalebar import scalebarHandler
@@ -110,6 +111,34 @@ def test_badges_carry_the_channel_colours():
     assert ci.recolor_channel_badge("yellow") == ("#ffff00", {"color": "#000000"})
 
 
+@pytest.mark.usefixtures("server_ranges")
+def test_stretch_sliders_start_on_each_elements_default():
+    card, _ = ci.composite_image_layout(0)
+    sliders = _of_type(card, "composite-channel-stretch")
+    assert [s.value for s in sliders] == [[0.0, 100.0], [0.0, 99.0], [0.0, 100.0]]
+
+
+@pytest.mark.usefixtures("server_ranges")
+def test_stretch_default_follows_the_resolved_element():
+    card, _ = ci.composite_image_layout(0, init_elements=("Xx",))
+    dropdowns = _of_type(card, "composite-channel-selector-dropdown")
+    sliders = _of_type(card, "composite-channel-stretch")
+    assert [d.value for d in dropdowns] == ["Al"] * 3
+    assert [s.value for s in sliders] == [[0.0, 99.0]] * 3
+
+
+@pytest.mark.parametrize(
+    ("element", "expected"), [("Al", [0.0, 99.0]), ("Fe", [0.0, 100.0])]
+)
+def test_picking_an_element_resets_the_stretch(element, expected):
+    assert ci.reset_channel_stretch(element) == expected
+
+
+@pytest.mark.parametrize("element", [CUSTOM_RANGE, CHANNEL_OFF, None])
+def test_non_element_entries_keep_the_stretch(element):
+    assert ci.reset_channel_stretch(element) is no_update
+
+
 def test_channel_specs_regroup_per_panel():
     ids = [
         {"type": "x", "index": "0-0"},
@@ -140,6 +169,8 @@ def test_channel_specs_fall_back_to_defaults_for_missing_controls():
     ids = [{"type": "x", "index": "0-1"}]
     specs = ci.channel_specs_from_states(["Fe"], ids, [[6.2, 6.5]], ids, [], [], [], [])
     assert specs[0] == [compositeChannel("Fe", (6.2, 6.5), "green")]
+    specs = ci.channel_specs_from_states(["Al"], ids, [[1.4, 1.6]], ids, [], [], [], [])
+    assert specs[0] == [compositeChannel("Al", (1.4, 1.6), "green", (0.0, 99.0))]
 
 
 def test_get_composite_im_builds_an_image_panel():

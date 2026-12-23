@@ -55,11 +55,11 @@ from spectra_inspector.utilities.composite import (
     CHANNEL_OFF,
     CUSTOM_RANGE,
     DEFAULT_CHANNEL_COLORS,
-    DEFAULT_STRETCH,
     MAX_CHANNELS,
     color_hex,
     composite_rgb,
     compositeChannel,
+    default_stretch,
     hover_template,
     text_color_for,
 )
@@ -190,7 +190,7 @@ def composite_image_layout(
             0,
             100,
             step=0.5,
-            value=list(DEFAULT_STRETCH),
+            value=list(default_stretch(parts.dropdown.value)),
             id=chIDs.stretch.indexed,
             marks={val: str(val) for val in range(0, 101, 25)},
             className="text-info",
@@ -338,7 +338,7 @@ def channel_specs_from_states(
         panel, channel = split_channel_index(cid)
         lo, hi = ranges.get(cid, (0.0, 0.0))
         default_color = DEFAULT_CHANNEL_COLORS[channel % len(DEFAULT_CHANNEL_COLORS)]
-        p_lo, p_hi = stretches.get(cid, DEFAULT_STRETCH)
+        p_lo, p_hi = stretches.get(cid, default_stretch(element))
         grouped.setdefault(panel, {})[channel] = compositeChannel(
             element=element,
             energy_range=(float(lo), float(hi)),
@@ -419,6 +419,20 @@ def recolor_channel_badge(color: str | None):
 
 
 channel_selector_ids = elementDropdownSliderIDS(CHANNEL_SELECTOR_BASE)
+
+
+@callback(
+    Output(_channelIDs.stretch.at(MATCH), "value"),
+    Input(channel_selector_ids.dropdown.at(MATCH), "value"),
+    prevent_initial_call=True,
+)
+def reset_channel_stretch(element: str | None):
+    """Picking an element puts the channel on that element's default stretch;
+    ``custom`` and ``off`` keep the current one."""
+    if element in (None, CUSTOM_RANGE, CHANNEL_OFF):
+        return no_update
+    return list(default_stretch(element))
+
 
 # A change to any channel control marks its panel's Apply as pending, in the
 # browser. The controls are indexed per channel and Apply per panel, so the

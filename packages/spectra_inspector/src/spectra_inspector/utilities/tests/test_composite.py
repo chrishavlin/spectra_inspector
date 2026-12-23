@@ -52,6 +52,36 @@ class TestNormalize:
 
     def test_flat_map_is_black(self):
         assert not c.normalize_channel(np.full((2, 2), 7.0)).any()
+        assert not c.normalize_channel(np.full((2, 2), 7.0), (0.0, 99.0)).any()
+
+    def test_al_default_keeps_hot_pixels_from_darkening_the_map(self):
+        im = np.tile(np.arange(100, dtype=float), 10)
+        im[:5] = 10_000.0
+        assert c.normalize_channel(im)[99] < 0.01
+        out = c.normalize_channel(im, c.default_stretch("Al"))
+        assert out[99] == pytest.approx(1.0, abs=0.01)
+        assert out[50] == pytest.approx(0.5, abs=0.01)
+        assert out[:5].tolist() == [1.0] * 5
+
+    def test_sparse_map_falls_back_to_its_maximum(self):
+        im = np.zeros(1000)
+        im[:2] = [5.0, 10.0]
+        out = c.normalize_channel(im, (0.0, 99.0))
+        assert out[:3].tolist() == [0.5, 1.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    ("element", "expected"),
+    [
+        ("Al", (0.0, 99.0)),
+        ("Fe", (0.0, 100.0)),
+        (c.CUSTOM_RANGE, (0.0, 100.0)),
+        (c.CHANNEL_OFF, (0.0, 100.0)),
+        (None, (0.0, 100.0)),
+    ],
+)
+def test_default_stretch(element, expected):
+    assert c.default_stretch(element) == expected
 
 
 class TestCompositeRGB:
