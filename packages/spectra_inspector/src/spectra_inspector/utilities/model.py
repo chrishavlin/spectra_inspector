@@ -123,6 +123,18 @@ class raveledImage(BaseModel):
     shape: tuple[int, int]
 
 
+class sampleImage(BaseModel):
+    path: str
+    name: str
+    width: int
+    height: int
+
+
+class sampleImages(BaseModel):
+    sample_id: str
+    images: list[sampleImage]
+
+
 class sampleMetadataCSVrecord(BaseModel):
     sample_id: str
     lat: float | None

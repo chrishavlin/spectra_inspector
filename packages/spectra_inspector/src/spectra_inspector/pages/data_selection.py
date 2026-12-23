@@ -1,5 +1,6 @@
 """The data selection page: the sample map beside the metadata of the selected
-dataset, and the dataset table across the page below them.
+dataset, and the dataset table across the page below them. Above the metadata
+is the sample panel (``components/sample_panel.py``).
 
 The selection is the value of the (hidden) dataset dropdown, which
 `update_selected_dataset` carries into the user store; everything else on the
@@ -47,6 +48,14 @@ from spectra_inspector.components.dataset_table import (
     table_rows,
 )
 from spectra_inspector.components.nested_accordian import nested_accordian
+from spectra_inspector.components.sample_panel import (
+    image_caption,
+    image_options,
+    map_list,
+    sample_map_names,
+    sample_panel,
+    samplePanelLayoutIDs,
+)
 from spectra_inspector.logging import spectraLogger
 from spectra_inspector.settings import Settings
 from spectra_inspector.user_store_model import (
@@ -58,7 +67,11 @@ from spectra_inspector.utilities.export_metadata import (
     sample_metadata_display_dict,
     sample_record,
 )
-from spectra_inspector.utilities.interface import SpectraInspectorServerInterface
+from spectra_inspector.utilities.interface import (
+    LOAD_ERRORS,
+    SpectraInspectorServerInterface,
+    loadFailure,
+)
 from spectra_inspector.utilities.model import AvailableDatasets
 from spectra_inspector.utilities.sample_url import sample_name_to_url
 
@@ -70,6 +83,7 @@ _basemapIDs = sample_map.sampleMapLayoutIDs()
 selectorIDs = datasetSelectorLayoutIDs(index=0)
 tableIDs = datasetTableLayoutIDs(index=0)
 dirSelectorIDs = directorySelectorLayoutIDs(index=0)
+panelIDs = samplePanelLayoutIDs(index=0)
 
 _MAP_ID = _basemapIDs.samplemap.at(0)
 _MAP_STYLE_ID = _basemapIDs.dropdown.at(0)
@@ -209,7 +223,13 @@ def layout(**kwargs) -> html.Div:  # noqa: ARG001
                         dbc.Card(
                             [
                                 dbc.CardBody(
-                                    metadata_placeholder(), id="metadata-display"
+                                    [
+                                        sample_panel(component_index=0),
+                                        html.Div(
+                                            metadata_placeholder(),
+                                            id="metadata-display",
+                                        ),
+                                    ]
                                 ),
                                 dbc.CardFooter(
                                     metadata_footer(None, spectrum_only=False),
@@ -293,6 +313,112 @@ def update_selected_dataset(
     footer = metadata_footer(dataset, spectrum_only)
 
     return active, md, footer, new_user_data
+
+
+@callback(
+    Output(panelIDs.store.indexed, "data"),
+    Output(panelIDs.div.indexed, "hidden"),
+    Output(panelIDs.images.indexed, "hidden"),
+    Output(panelIDs.switcherblock.indexed, "hidden"),
+    Output(panelIDs.switcher.indexed, "options"),
+    Output(panelIDs.switcher.indexed, "value"),
+    Output(panelIDs.maps.indexed, "children"),
+    Input(_DROPDOWN_ID, "value"),
+    State(_LISTSTORE_ID, "data"),
+    State(USER_STORE_DIV_ID, "data"),
+    State(panelIDs.store.indexed, "data"),
+    prevent_initial_call=True,
+)
+def update_sample_panel(
+    selected: str | None,
+    listing: dict | None,
+    user_data: dict | None,
+    shown: dict | None,
+):
+    """Point the sample panel at the sample of the active dataset.
+
+    Another dataset of the sample already shown leaves the panel alone, so the
+    image picked stays up. A failed request is not remembered in the panel's
+    store, so selecting again asks again.
+    """
+    # a desktop session's listing reaches the listing store after mount
+    listing = session_listing(user_data) or listing
+    map_samples = _listing_metadata(listing).get("map_samples") or {}
+    sample = map_samples.get(selected) if selected else None
+    if sample is None:
+        return None, True, True, True, [], None, []
+
+    dir_sync = UserStore(**(user_data or {})).directory_sync()
+    key = [sample, dir_sync]
+    if shown and shown["key"] == key:
+        return (no_update,) * 7
+
+    note = None
+    failed = False
+    images: list[dict] = []
+    try:
+        found = SpectraInspectorServerInterface().get_sample_images(
+            sample, directory_sync=dir_sync
+        )
+        images = [image.model_dump() for image in found.images]
+    except LOAD_ERRORS as err:
+        spectraLogger.warning("Could not list the images of %s: %s", sample, err)
+        note = f"Could not list images. {loadFailure.from_exception(err).message}"
+        failed = True
+
+    store = None if failed else {"sample": sample, "key": key, "images": images}
+    if not images:
+        maps = map_list(sample, sample_map_names(listing, sample), note)
+        return store, False, True, True, [], None, maps
+    options = image_options(images)
+    return store, False, False, len(images) < 2, options, images[0]["path"], []
+
+
+@callback(
+    Output(panelIDs.image.indexed, "src"),
+    Output(panelIDs.caption.indexed, "children"),
+    Output(panelIDs.modaltitle.indexed, "children"),
+    Input(panelIDs.store.indexed, "data"),
+    Input(panelIDs.switcher.indexed, "value"),
+    State(USER_STORE_DIV_ID, "data"),
+    prevent_initial_call=True,
+)
+def show_sample_image(shown: dict | None, path: str | None, user_data: dict | None):
+    """Fetch the image the panel's switcher is on."""
+    images = shown["images"] if shown else []
+    image = next((i for i in images if i["path"] == path), None)
+    if shown is None or image is None:
+        return None, "", ""
+    try:
+        src = SpectraInspectorServerInterface().get_sample_image(
+            shown["sample"],
+            image["path"],
+            directory_sync=UserStore(**(user_data or {})).directory_sync(),
+        )
+    except LOAD_ERRORS as err:
+        spectraLogger.warning("Could not load %s: %s", path, err)
+        failure = loadFailure.from_exception(err).message
+        return None, f"Could not load {image['name']}. {failure}", ""
+    return src, image_caption(image), image["name"]
+
+
+# in the browser, which already holds the image
+clientside_callback(
+    """
+    function (n_clicks, src) {
+        if (!n_clicks || !src) {
+            return [window.dash_clientside.no_update,
+                    window.dash_clientside.no_update];
+        }
+        return [true, src];
+    }
+    """,
+    Output(panelIDs.modal.indexed, "is_open"),
+    Output(panelIDs.modalimage.indexed, "src"),
+    Input(panelIDs.open.indexed, "n_clicks"),
+    State(panelIDs.image.indexed, "src"),
+    prevent_initial_call=True,
+)
 
 
 @callback(
